@@ -164,8 +164,7 @@ This is an early implementation, not Pi-TG feature parity. A richer model
 selector, broad media handling, richer session controls, Codex-quality
 compaction, and schedule pause/resume controls still need work. Web access is
 limited to public search and extraction; interactive browser access is still
-deferred. MCP, Codemode, `pi-fff`, and `pi-apply-patch` are not part of the
-initial runtime.
+deferred. `pi-fff` and `pi-apply-patch` are not part of the runtime.
 
 ## Configuration
 
@@ -185,6 +184,65 @@ Optional:
 - `TANDOOR_GOOGLE_OAUTH_REDIRECT_URI` (Google callback URI; defaults to the `auth.tandoor.atharvaverma.com` callback above)
 - `TANDOOR_GOOGLE_OAUTH_CALLBACK_PORT` (gateway's loopback callback listener; defaults to `8787`)
 - `TANDOOR_CONTEXT_DEV_API_KEY` (optional; enables `web_search` and `web_fetch` with one gateway-owned key shared across scopes)
+- `TANDOOR_MCP_SERVERS_JSON` (optional additional MCP server configuration; Metakip is built in)
+- `TANDOOR_MCP_OAUTH_REDIRECT_URI` (optional public HTTPS callback; defaults to the Google callback host with the MCP callback path)
+
+Metakip is built in at `https://mcp.metakip.com/mcp`; connect your account in a
+private chat with `/login_metakip`. Tandoor uses Metakip's OAuth consent flow,
+and each user's tokens are stored in that user's worker volume. Use
+`/cancel_login_metakip` to cancel an in-progress sign-in and `/logout_metakip`
+to disconnect Tandoor's local credentials. This does not revoke the grant at
+Metakip; remove Tandoor from Metakip's connected apps to revoke it there.
+
+Additional MCP servers can be configured by the Tandoor operator using the
+common client configuration shape with a top-level `mcpServers` object. For
+example:
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "url": "https://example.com/mcp",
+      "oauth": { "scope": "documents.read" }
+    }
+  }
+}
+```
+
+Metakip OAuth tokens are stored in that user's worker data directory. Manage
+Metakip sign-in with `/login_metakip`, `/cancel_login_metakip`, and
+`/logout_metakip`. Additional servers are configured by the operator and do not
+have Telegram sign-in commands. Servers can use dynamic client registration or
+a configured `oauth.clientId`; optional OAuth client settings belong in that
+server's `oauth` object. Client ID Metadata Documents are not supported yet.
+Set `TANDOOR_MCP_OAUTH_REDIRECT_URI` if the default callback URL or host
+does not match the HTTPS URL routed to this gateway. The MCP OAuth callback
+path must be `/oauth/mcp/callback`; it uses the port configured by
+`TANDOOR_GOOGLE_OAUTH_CALLBACK_PORT`. Start sign-in again if the gateway or
+worker restarts before the browser callback completes.
+
+Both Streamable HTTP and stdio servers are supported, but static HTTP `headers`
+and stdio `env` values are rejected so gateway configuration cannot give every
+user the same MCP account. Stdio commands must already be installed in the
+worker image. MCP tools are available to Codemode scripts, not directly to the
+model. OAuth client settings such as a registered `clientSecret` identify the
+Tandoor OAuth application; each user's resulting access tokens remain private
+to that user's worker.
+
+Remote Streamable HTTP servers must use HTTPS. Plain HTTP is accepted only for
+localhost/loopback servers used during local development.
+
+An MCP server that fails to connect during worker startup is logged and skipped;
+the worker and other configured servers remain available. Tandoor tries each
+server at most twice within a 10-second startup budget. Before retrying a stdio
+server, it waits for the failed process to close; if cleanup uses the remaining
+budget, it skips the retry rather than start overlapping processes.
+
+MCP requests time out after 60 seconds by default. Set a server's `timeout` in
+seconds to change that limit for all its tools, for example `"timeout": 120` for
+two minutes. A Codemode script can set a separate deadline for that one script
+with a first line such as `// @options: {"timeout_ms": 120000}`. This deadline
+is unset by default; it does not override the MCP request timeout.
 
 Build the worker image with
 `podman build -t localhost/tandoor-worker:dev -f Containerfile .` and start
