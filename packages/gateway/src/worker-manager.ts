@@ -10,6 +10,7 @@ import { scopeSlug, type WorkerScope } from "../../shared/src/scope.js";
 import { unary } from "./worker-client.js";
 
 const execFileAsync = promisify(execFile);
+const WORKER_STARTUP_TIMEOUT_MS = 30_000;
 
 interface ScopeRecord {
   scope: WorkerScope;
@@ -111,6 +112,8 @@ export class PodmanWorkerManager {
           FIXED_THINKING_LEVEL,
           "shared-openai-auth-v1",
           Boolean(this.config.contextDevApiKey),
+          this.config.mcpServersJson ?? "",
+          this.config.mcpOAuthRedirectUri,
           this.config.googleOAuthClientFile ?? "",
           webOAuthClientHash,
           this.config.googleOAuthRedirectUri,
@@ -130,6 +133,7 @@ export class PodmanWorkerManager {
       secretsPath,
       record.authToken,
       record.gogKeyringPassword,
+      this.config.mcpServersJson,
     );
 
     const containerName = `${this.config.workerContainerPrefix}-${slug}`;
@@ -214,6 +218,8 @@ export class PodmanWorkerManager {
         "--env",
         `TANDOOR_GOOGLE_OAUTH_REDIRECT_URI=${this.config.googleOAuthRedirectUri}`,
         "--env",
+        `TANDOOR_MCP_OAUTH_REDIRECT_URI=${this.config.mcpOAuthRedirectUri}`,
+        "--env",
         "TANDOOR_WORKER_PORT=50051",
         this.config.workerImage,
       ];
@@ -230,10 +236,14 @@ export class PodmanWorkerManager {
     path: string,
     authToken: string,
     gogKeyringPassword: string,
+    mcpServersJson?: string,
   ): Promise<void> {
     const values = [
       `TANDOOR_WORKER_AUTH_TOKEN=${authToken}`,
       `TANDOOR_GOG_KEYRING_PASSWORD=${gogKeyringPassword}`,
+      ...(mcpServersJson
+        ? [`TANDOOR_MCP_SERVERS_JSON_B64=${Buffer.from(mcpServersJson).toString("base64")}`]
+        : []),
     ];
     const temporary = `${path}.${process.pid}.tmp`;
     await writeFile(temporary, `${values.join("\n")}\n`, { mode: 0o600 });
@@ -432,10 +442,13 @@ export class PodmanWorkerManager {
 
   private async waitUntilReady(client: WorkerClient): Promise<void> {
     let lastError: unknown;
-    for (let attempt = 0; attempt < 40; attempt++) {
+    const deadline = Date.now() + WORKER_STARTUP_TIMEOUT_MS;
+    while (Date.now() < deadline) {
       let response: HealthResponse | undefined;
       try {
-        response = await unary(client, "health", {}, { timeoutMs: 1_000 });
+        response = await unary(client, "health", {}, {
+          timeoutMs: Math.min(1_000, deadline - Date.now()),
+        });
       } catch (error) {
         lastError = error;
       }
@@ -446,7 +459,8 @@ export class PodmanWorkerManager {
         }
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      const remainingMs = deadline - Date.now();
+      if (remainingMs > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(250, remainingMs)));
     }
     client.close();
     throw new Error(`Worker did not become ready: ${String(lastError ?? "health check timed out")}`);

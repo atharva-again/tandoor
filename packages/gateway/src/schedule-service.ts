@@ -102,10 +102,15 @@ export class ScheduleService {
         const state = scheduledTaskState(task.state);
         const checkpoint = state?.checkpoint;
         const summary: ScheduleSummary = { id, name, schedule: { ...schedule }, status: task.state.status };
-        if (checkpoint?.phase === "wait") summary.nextAt = state?.until ?? checkpoint.nextAt;
+        if (checkpoint?.phase === "wait") {
+          const nextAt = state?.until ?? checkpoint.nextAt;
+          if (nextAt !== undefined) summary.nextAt = nextAt;
+        }
         if (checkpoint?.phase === "settle") {
           const delivery = await tx.task(checkpoint.deliveryTaskId as TaskId);
-          if (delivery?.state.status === "sleeping") summary.retryAt = delivery.state.until;
+          if (delivery?.state.status === "sleeping" && delivery.state.until !== undefined) {
+            summary.retryAt = delivery.state.until;
+          }
         }
         return summary;
       }));

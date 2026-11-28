@@ -5,6 +5,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { FileCredentialStore } from "./auth/credential-store.js";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
   createRegistry,
   defineExtension,
@@ -13,6 +14,7 @@ import {
   type Conversation,
   type ConversationId,
 } from "@earendil-works/pi-durable";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
@@ -39,6 +41,7 @@ import {
 import { createSchedulingExtension } from "./scheduling.js";
 import { createWebTools } from "./web.js";
 import { createResponseSnapshotExtension } from "./response-snapshot.js";
+import { McpRuntime } from "./mcp.js";
 
 const TELEGRAM_AGENT_INSTRUCTIONS = [
   "Tandoor Telegram delivery rules:",
@@ -75,6 +78,8 @@ export class DurableWorkerRuntime {
   private readonly googleLoginSessions = new Map<string, GoogleLoginSession>();
   private googleLoginStarting = false;
   private indexQueue: Promise<void> = Promise.resolve();
+  private readonly codemodeSandbox: CodemodeSandbox;
+  private readonly mcpRuntime: McpRuntime;
 
   private constructor(
     private readonly harness: Harness,
@@ -83,7 +88,11 @@ export class DurableWorkerRuntime {
     private readonly workspace: string,
     readonly integrationBroker: IntegrationRequestBroker,
     private readonly integrations: IntegrationRegistry,
+    codemodeSandbox: CodemodeSandbox,
+    mcpRuntime: McpRuntime,
   ) {
+    this.codemodeSandbox = codemodeSandbox;
+    this.mcpRuntime = mcpRuntime;
     this.messages = new WorkerMessages(harness, (key) => this.getConversation(key), workspace);
   }
 
@@ -109,58 +118,69 @@ export class DurableWorkerRuntime {
     );
     const integrationClient = new GatewayIntegrationClient(config.scope, integrationBroker);
     const registry = createRegistry();
-    registry.install(CodingTools);
-    registry.install(GogAgentGuidance);
-    registry.install(defineExtension({ name: "tandoor-messages", tasks: [AdvanceInboxAfterStop] }));
-    registry.install(createResponseSnapshotExtension(workspaceRoot));
-    const scheduling = createSchedulingExtension({
-      integrationClient,
-    });
-    registry.install(scheduling);
-    if (config.contextWebEnabled) {
-      registry.install(createWebTools({ integrationClient }));
-    }
-    registry.install(
-      defineExtension({
-        name: "tandoor-codex-image",
-        tools: [createCodexImageTool({ workspace: workspaceRoot })],
-      }),
-    );
-    const storage = await openNodeSqliteStorage(join(config.dataDir, "conversations.sqlite"));
-    const harness = await Harness.open(
-      storage,
-      {
+    const codemodeSandbox = new CodemodeSandbox();
+    let mcpRuntime: McpRuntime | undefined;
+    try {
+      mcpRuntime = await McpRuntime.install(config, registry, workspaceRoot);
+      registry.install(CodingTools);
+      registry.install(createCodemodeExtension({ sandbox: codemodeSandbox }));
+      registry.install(GogAgentGuidance);
+      registry.install(defineExtension({ name: "tandoor-messages", tasks: [AdvanceInboxAfterStop] }));
+      registry.install(createResponseSnapshotExtension(workspaceRoot));
+      const scheduling = createSchedulingExtension({
+        integrationClient,
+      });
+      registry.install(scheduling);
+      if (config.contextWebEnabled) {
+        registry.install(createWebTools({ integrationClient }));
+      }
+      registry.install(
+        defineExtension({
+          name: "tandoor-codex-image",
+          tools: [createCodexImageTool({ workspace: workspaceRoot })],
+        }),
+      );
+      const storage = await openNodeSqliteStorage(join(config.dataDir, "conversations.sqlite"));
+      const harness = await Harness.open(
+        storage,
+        {
+          models,
+          registry,
+          settings: { followUpMode: "one-at-a-time", afterFailedRun: "continue" },
+          env: (target) =>
+            new NodeExecutionEnv({
+              cwd: target.cwd ?? workspaceRoot,
+              // Do not pass model or gRPC credentials to shell commands. Google credentials and their keyring
+              // password are scoped to this worker's own mounted volume.
+              shellEnv: {
+                PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+                HOME: workspace,
+                TMPDIR: "/tmp",
+                LANG: process.env.LANG ?? "C.UTF-8",
+                GOG_HOME: join(workspaceRoot, ".gogcli"),
+                GOG_KEYRING_BACKEND: "file",
+                GOG_KEYRING_PASSWORD: config.gogKeyringPassword,
+                DBUS_SESSION_BUS_ADDRESS: "disabled:",
+              },
+            }),
+        },
+        BACKGROUND_CONTEXT,
+      );
+      harness.resume();
+      return new DurableWorkerRuntime(
+        harness,
+        config,
         models,
-        registry,
-        settings: { followUpMode: "one-at-a-time", afterFailedRun: "continue" },
-        env: (target) =>
-          new NodeExecutionEnv({
-            cwd: target.cwd ?? workspaceRoot,
-            // Do not pass model or gRPC credentials to shell commands. Google credentials and their keyring
-            // password are scoped to this worker's own mounted volume.
-            shellEnv: {
-              PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
-              HOME: workspace,
-              TMPDIR: "/tmp",
-              LANG: process.env.LANG ?? "C.UTF-8",
-              GOG_HOME: join(workspaceRoot, ".gogcli"),
-              GOG_KEYRING_BACKEND: "file",
-              GOG_KEYRING_PASSWORD: config.gogKeyringPassword,
-              DBUS_SESSION_BUS_ADDRESS: "disabled:",
-            },
-          }),
-      },
-      BACKGROUND_CONTEXT,
-    );
-    harness.resume();
-    return new DurableWorkerRuntime(
-      harness,
-      config,
-      models,
-      workspaceRoot,
-      integrationBroker,
-      integrations,
-    );
+        workspaceRoot,
+        integrationBroker,
+        integrations,
+        codemodeSandbox,
+        mcpRuntime,
+      );
+    } catch (error) {
+      await Promise.all([mcpRuntime?.close(), codemodeSandbox.close()]);
+      throw error;
+    }
   }
 
   async startGoogleLogin(emailValue: string): Promise<{
@@ -202,6 +222,26 @@ export class DurableWorkerRuntime {
     } finally {
       this.googleLoginStarting = false;
     }
+  }
+
+  async startMcpLogin(serverName: string): Promise<{
+    authorizationUrl?: string;
+    state?: string;
+    alreadyAuthorized: boolean;
+  }> {
+    return this.mcpRuntime.startLogin(serverName);
+  }
+
+  async completeMcpLogin(serverName: string, state: string, code: string, iss?: string): Promise<void> {
+    await this.mcpRuntime.completeLogin(serverName, state, code, iss);
+  }
+
+  async cancelMcpLogin(serverName: string, state: string): Promise<boolean> {
+    return this.mcpRuntime.cancelLogin(serverName, state);
+  }
+
+  async logoutMcp(serverName: string): Promise<{ wasConnected: boolean; cancelledLogin: boolean }> {
+    return this.mcpRuntime.logout(serverName);
   }
 
   async completeGoogleLogin(sessionId: string, authUrl: string): Promise<void> {
@@ -291,7 +331,14 @@ export class DurableWorkerRuntime {
   }
 
   async close(): Promise<void> {
-    await this.harness.close(BACKGROUND_CONTEXT);
+    try {
+      await this.harness.close(BACKGROUND_CONTEXT);
+    } finally {
+      await Promise.all([
+        this.mcpRuntime.close(),
+        this.codemodeSandbox.close(),
+      ]);
+    }
   }
 
   private async getConversation(key: string): Promise<Conversation> {

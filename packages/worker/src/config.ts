@@ -15,6 +15,8 @@ export interface WorkerConfig {
   authToken: string;
   gogKeyringPassword: string;
   contextWebEnabled: boolean;
+  mcpServersJson?: string;
+  mcpOAuthRedirectUri: string;
   googleOAuthClientFile?: string;
   googleOAuthWebClientFile?: string;
   googleOAuthRedirectUri: string;
@@ -45,6 +47,11 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     authToken,
     gogKeyringPassword,
     contextWebEnabled: env.TANDOOR_CONTEXT_WEB_ENABLED === "true",
+    ...(env.TANDOOR_MCP_SERVERS_JSON_B64
+      ? { mcpServersJson: Buffer.from(env.TANDOOR_MCP_SERVERS_JSON_B64, "base64").toString("utf8") }
+      : {}),
+    mcpOAuthRedirectUri: env.TANDOOR_MCP_OAUTH_REDIRECT_URI?.trim() ||
+      "https://auth.atharvaverma.com/oauth/mcp/callback",
     ...(env.TANDOOR_GOOGLE_OAUTH_CLIENT_FILE?.trim()
       ? { googleOAuthClientFile: env.TANDOOR_GOOGLE_OAUTH_CLIENT_FILE.trim() }
       : {}),

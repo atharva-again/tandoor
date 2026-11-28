@@ -19,7 +19,7 @@ export const AdvanceInboxAfterStop = defineTask<{ submissionId: SubmissionId }, 
         }
         const inbox = await tx.doc(InboxDoc, task.conversationId);
         if (!live.run && inbox.items.some((item) => item.mode !== "write")) {
-          await conversation.submit(tx, {
+          await conversation.admit(tx, {
             type: "continue", requestId: `stop-followups:${task.input.submissionId}`,
           });
         }

@@ -6,7 +6,7 @@ import {
   defineTask,
   GenerationTask,
   hook,
-  runEndTask,
+  hookTask,
   type Cursor,
   type EntryRecord,
   type EntryId,
@@ -119,7 +119,7 @@ async function snapshotRunResponses(
 
   return {
     tasks: requests.map((requestId) =>
-      runEndTask(task, { requestId, answer: run.answer }),
+      hookTask(task, { requestId, answer: run.answer }),
     ),
   };
 }

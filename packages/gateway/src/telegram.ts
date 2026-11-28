@@ -13,6 +13,8 @@ import { ScheduleService } from "./schedule-service.js";
 import { TELEGRAM_COMMANDS, TelegramCommands } from "./telegram-commands.js";
 import { TelegramDelivery } from "./telegram-delivery.js";
 import { TelegramGoogleAuth } from "./telegram-google-auth.js";
+import { TelegramMcpAuth } from "./telegram-mcp-auth.js";
+import { OAuthCallbackServer } from "./oauth-callback-server.js";
 import { TelegramLoginCoordinator } from "./telegram-login-coordinator.js";
 import { TelegramMessageHandler, TelegramReceiptWriteFailed } from "./telegram-message-handler.js";
 import { createTelegramReplyTask } from "./telegram-replies.js";
@@ -37,6 +39,7 @@ export class TelegramGateway {
     private readonly workers: PodmanWorkerManager,
     private readonly bridge: WorkerIntegrationBridge,
     private readonly google: TelegramGoogleAuth,
+    private readonly oauthCallback: OAuthCallbackServer<import("./oauth-callback-server.js").GoogleOAuthSession>,
     private readonly messages: TelegramMessageHandler,
     private readonly schedules: ScheduleService,
     private readonly store: GatewayWorkStore,
@@ -52,7 +55,17 @@ export class TelegramGateway {
       return worker;
     };
     const logins = new TelegramLoginCoordinator();
+    const mcpAuth = new TelegramMcpAuth(ui, config, connectWorker);
     const google = new TelegramGoogleAuth(ui, config, connectWorker, logins);
+    const oauthCallback = new OAuthCallbackServer({
+      config,
+      google: google.callbackHandlers(),
+      mcp: {
+        completeLogin: (url) => mcpAuth.completeCallback(url),
+        getAuthorizationUrl: (state) => mcpAuth.authorizationUrl(state),
+        getServerName: (state) => mcpAuth.serverNameForState(state),
+      },
+    });
     const delivery = new TelegramDelivery(ui);
     const deliveryTask = createResponseDeliveryTask(new Map([["telegram", delivery]]), await legacyDeliveryIds(config.dataDir));
     const scheduleAdapter = new TelegramScheduledWorkAdapter({
@@ -80,13 +93,13 @@ export class TelegramGateway {
       });
       const inbox = new TelegramInbox(store, admissionTask);
       const commands = new TelegramCommands({
-        ui, connectWorker, google, scheduling,
+        ui, connectWorker, google, scheduling, mcpAuth,
         googleLoginEnabled: Boolean(config.googleOAuthWebClientFile),
       });
       const messages = new TelegramMessageHandler({
         ui, token: config.telegramBotToken, google, commands, inbox,
       });
-      return new TelegramGateway(ui, workers, bridge, google, messages, schedules, store);
+      return new TelegramGateway(ui, workers, bridge, google, oauthCallback, messages, schedules, store);
     } catch (error) {
       bridge.stop();
       await store.close().catch(() => undefined);
@@ -96,7 +109,7 @@ export class TelegramGateway {
 
   async start(): Promise<void> {
     await this.ui.bot.init();
-    await this.google.startGoogleOAuthCallbackServer();
+    await this.oauthCallback.start();
     this.ui.bot.on("message", (ctx) => this.messages.handleMessageUpdate(ctx));
     this.ui.bot.on("callback_query:data", (ctx) => this.ui.handleCallback(ctx));
     await disableTelegramTopics(this.ui.bot)
@@ -127,7 +140,11 @@ export class TelegramGateway {
     this.stopping = true;
     this.pollingController?.abort();
     await this.polling?.catch(() => undefined);
-    const results = await Promise.allSettled([this.store.close(), this.google.stop()]);
+    const results = await Promise.allSettled([
+      this.store.close(),
+      this.google.stop(),
+      this.oauthCallback.stop(),
+    ]);
     this.bridge.stop();
     const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, "Gateway shutdown did not finish cleanly.");

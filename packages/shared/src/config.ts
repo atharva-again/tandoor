@@ -1,11 +1,15 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { accessSync, constants, statSync } from "node:fs";
+import { parseMcpServerConfigs } from "./mcp-config.js";
 
 export const DEFAULT_GOOGLE_OAUTH_REDIRECT_URI =
   "https://auth.atharvaverma.com/oauth/google/callback";
 export const GOOGLE_OAUTH_CALLBACK_PATH = "/oauth/google/callback";
 export const GOOGLE_OAUTH_COMPLETE_PATH = "/oauth/google/complete";
+export const MCP_OAUTH_CALLBACK_PATH = "/oauth/mcp/callback";
+export const MCP_OAUTH_COMPLETE_PATH = "/oauth/mcp/complete";
+export const MCP_OAUTH_OPEN_PATH = "/oauth/mcp/open";
 export const FIXED_MODEL_PROVIDER = "openai-codex" as const;
 export const FIXED_MODEL_ID = "gpt-6-luna" as const;
 export const FIXED_THINKING_LEVEL = "high" as const;
@@ -20,6 +24,9 @@ export interface TandoorConfig {
   modelProvider: typeof FIXED_MODEL_PROVIDER;
   modelId: typeof FIXED_MODEL_ID;
   contextDevApiKey?: string;
+  mcpServersJson?: string;
+  mcpOAuthEnabled: boolean;
+  mcpOAuthRedirectUri: string;
   /** Existing default/desktop Gog client, retained for previously connected accounts. */
   googleOAuthClientFile?: string;
   /** Web OAuth client used only for the public Google callback flow. */
@@ -52,6 +59,30 @@ export function validateGoogleOAuthRedirectUri(value: string): string {
   return parsed.toString().replace(/\/$/, "");
 }
 
+export function validateMcpOAuthRedirectUri(value: string): string {
+  const redirectUri = value.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(redirectUri);
+  } catch {
+    throw new Error("TANDOOR_MCP_OAUTH_REDIRECT_URI must be a valid HTTPS URL.");
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    !parsed.hostname ||
+    parsed.username ||
+    parsed.password ||
+    parsed.pathname !== MCP_OAUTH_CALLBACK_PATH ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error(
+      `TANDOOR_MCP_OAUTH_REDIRECT_URI must be an HTTPS URL ending in ${MCP_OAUTH_CALLBACK_PATH}, without query or fragment.`,
+    );
+  }
+  return parsed.toString().replace(/\/$/, "");
+}
+
 function csvSet(value: string | undefined): ReadonlySet<string> {
   return new Set(
     (value ?? "")
@@ -66,10 +97,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
   const allowedUserIds = csvSet(env.TANDOOR_ALLOWED_USER_IDS);
   const errors: string[] = [];
   const contextDevApiKey = env.TANDOOR_CONTEXT_DEV_API_KEY?.trim();
+  const mcpServersJson = env.TANDOOR_MCP_SERVERS_JSON?.trim();
   const googleOAuthClientFile = env.TANDOOR_GOOGLE_OAUTH_CLIENT_FILE?.trim();
   const googleOAuthWebClientFile = env.TANDOOR_GOOGLE_OAUTH_WEB_CLIENT_FILE?.trim();
   const googleOAuthRedirectUri = env.TANDOOR_GOOGLE_OAUTH_REDIRECT_URI?.trim() ||
     DEFAULT_GOOGLE_OAUTH_REDIRECT_URI;
+  const defaultMcpOAuthRedirectUri = new URL(DEFAULT_GOOGLE_OAUTH_REDIRECT_URI);
+  try {
+    const googleRedirect = new URL(googleOAuthRedirectUri);
+    defaultMcpOAuthRedirectUri.host = googleRedirect.host;
+  } catch {
+    // The Google redirect validation below reports malformed configuration together with other errors.
+  }
+  defaultMcpOAuthRedirectUri.pathname = MCP_OAUTH_CALLBACK_PATH;
+  defaultMcpOAuthRedirectUri.search = "";
+  defaultMcpOAuthRedirectUri.hash = "";
+  const mcpOAuthRedirectUri = env.TANDOOR_MCP_OAUTH_REDIRECT_URI?.trim() ||
+    defaultMcpOAuthRedirectUri.toString();
   const googleOAuthCallbackPort = Number(env.TANDOOR_GOOGLE_OAUTH_CALLBACK_PORT ?? "8787");
   const workerContainerPrefix = env.TANDOOR_WORKER_CONTAINER_PREFIX?.trim() || "tandoor";
 
@@ -80,6 +124,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
   }
   if (contextDevApiKey && /[\r\n\0]/.test(contextDevApiKey)) {
     errors.push("TANDOOR_CONTEXT_DEV_API_KEY must be a single-line API key.");
+  }
+  let mcpOAuthEnabled = false;
+  try {
+    mcpOAuthEnabled = [...parseMcpServerConfigs(mcpServersJson).values()].some(
+      (server) => server.kind === "http",
+    );
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : "TANDOOR_MCP_SERVERS_JSON is invalid.");
   }
   if (googleOAuthClientFile) {
     const clientFile = resolve(googleOAuthClientFile);
@@ -104,6 +156,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
   } catch (error) {
     errors.push(error instanceof Error ? error.message : "The Google OAuth redirect URI is invalid.");
   }
+  try {
+    validateMcpOAuthRedirectUri(mcpOAuthRedirectUri);
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : "The MCP OAuth redirect URI is invalid.");
+  }
   if (
     !Number.isInteger(googleOAuthCallbackPort) ||
     googleOAuthCallbackPort < 1 ||
@@ -126,6 +183,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
     modelProvider: FIXED_MODEL_PROVIDER,
     modelId: FIXED_MODEL_ID,
     ...(contextDevApiKey ? { contextDevApiKey } : {}),
+    ...(mcpServersJson ? { mcpServersJson } : {}),
+    mcpOAuthEnabled,
+    mcpOAuthRedirectUri: validateMcpOAuthRedirectUri(mcpOAuthRedirectUri),
     ...(googleOAuthClientFile
       ? { googleOAuthClientFile: resolve(googleOAuthClientFile) }
       : {}),

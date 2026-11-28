@@ -8,11 +8,11 @@ import type {
 import type { TandoorConfig } from "../../shared/src/config.js";
 import type { TelegramMessageIdentity } from "../../shared/src/scope.js";
 import {
-  GoogleOAuthCallbackServer,
+  type OAuthCallbackOptions,
   type GoogleOAuthSession,
   type GoogleLoginCompletionResult,
   type GoogleLoginExpiryResult,
-} from "./google-oauth-callback-server.js";
+} from "./oauth-callback-server.js";
 import {
   googleAccountButtonLabel,
   isGoogleAccountEmail,
@@ -43,22 +43,25 @@ type GoogleAction =
 const GOOGLE_OAUTH_OPEN_PATH = "/oauth/google/open";
 
 export class TelegramGoogleAuth {
-  private readonly googleOAuthCallback: GoogleOAuthCallbackServer<ActiveGoogleLogin>;
   private readonly googleLoginsByUser = new Map<number, ActiveGoogleLogin>();
   private readonly googleLoginsByState = new Map<string, ActiveGoogleLogin>();
 
   constructor(
     private readonly gateway: TelegramUI,
-    private readonly config: Pick<TandoorConfig, "googleOAuthWebClientFile" | "googleOAuthRedirectUri" | "googleOAuthCallbackPort">,
+    private readonly config: Pick<TandoorConfig,
+      | "googleOAuthWebClientFile"
+      | "googleOAuthRedirectUri"
+    >,
     private readonly connectWorker: ConnectWorker,
     private readonly logins: TelegramLoginCoordinator,
-  ) {
-    this.googleOAuthCallback = new GoogleOAuthCallbackServer({
-      config,
+  ) {}
+
+  callbackHandlers(): OAuthCallbackOptions<ActiveGoogleLogin>["google"] {
+    return {
       getLoginByState: (state) => this.googleLoginsByState.get(state),
       completeLogin: (login, authUrl) => this.completeGoogleLogin(login, authUrl),
       expireLogin: (login) => this.expireGoogleLogin(login),
-    });
+    };
   }
 
   private button(text: string, action: GoogleAction) {
@@ -80,16 +83,7 @@ export class TelegramGoogleAuth {
     });
   }
 
-  startGoogleOAuthCallbackServer(): Promise<void> {
-    return this.googleOAuthCallback.start();
-  }
-
-  stopGoogleOAuthCallbackServer(): Promise<void> {
-    return this.googleOAuthCallback.stop();
-  }
-
   async stop(): Promise<void> {
-    await this.stopGoogleOAuthCallbackServer();
     await Promise.all([...this.googleLoginsByUser.values()].map((login) => this.cancelGoogleLogin(login)));
   }
 
@@ -127,7 +121,7 @@ export class TelegramGoogleAuth {
             "",
             friendlyError,
             "",
-            "To start over, use /cancel_login and then /login_google.",
+            "To start over, use /cancel_google_login and then /login_google.",
           ].join("\n"),
           this.googleCancelMarkup(login),
         );
@@ -429,7 +423,7 @@ export class TelegramGoogleAuth {
     if (!release) {
       await this.gateway.bot.api.sendMessage(
         identity.chatId,
-        "You already have a login in progress. Finish it or use /cancel_login first.",
+        "You already have a login in progress. Finish it or use /cancel_google_login first.",
       );
       return false;
     }
@@ -481,7 +475,7 @@ export class TelegramGoogleAuth {
 
     const text = messageText(ctx).trim();
     const command = parseCommand(text, this.gateway.bot.botInfo.username);
-    if (command?.name === "cancel_login") {
+    if (command?.name === "cancel_google_login") {
       await this.cancelGoogleLogin(login);
       return true;
     }
@@ -489,12 +483,12 @@ export class TelegramGoogleAuth {
       await this.gateway.reply(
         ctx,
         identity,
-        "Google sign in is waiting for your account email or the full callback URL. Use /cancel_login to stop.",
+        "Google sign in is waiting for your account email or the full callback URL. Use /cancel_google_login to stop.",
       );
       return true;
     }
     if (!text) {
-      await this.gateway.reply(ctx, identity, "Please send the requested Google sign in information, or use /cancel_login.");
+      await this.gateway.reply(ctx, identity, "Please send the requested Google sign in information, or use /cancel_google_login.");
       return true;
     }
 
@@ -514,7 +508,7 @@ export class TelegramGoogleAuth {
         login.state = { status: "awaiting_email" };
         await this.sendGoogleLoginStatus(
           login,
-          "Could Not Start Google Sign In.\n\nSend the Google account email address again, or use /cancel_login.",
+        "Could Not Start Google Sign In.\n\nSend the Google account email address again, or use /cancel_google_login.",
           this.googleCancelMarkup(login),
         );
         return true;
@@ -533,7 +527,7 @@ export class TelegramGoogleAuth {
         login.state = { status: "awaiting_email" };
         await this.sendGoogleLoginStatus(
           login,
-          `${response.error || "Could not start Google sign in."}\n\nSend the Google account email address again, or use /cancel_login.`,
+        `${response.error || "Could not start Google sign in."}\n\nSend the Google account email address again, or use /cancel_google_login.`,
           this.googleCancelMarkup(login),
         );
         return true;
@@ -677,7 +671,7 @@ export class TelegramGoogleAuth {
       } catch {
         await this.updateGoogleLoginStatus(
           login,
-          "Tandoor could not confirm cancellation. The sign-in may still be active; check Telegram or try /cancel_login again.",
+      "Tandoor could not confirm cancellation. The sign-in may still be active; check Telegram or try /cancel_google_login again.",
           this.googleCancelMarkup(login),
         );
         return;

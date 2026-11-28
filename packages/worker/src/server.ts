@@ -115,6 +115,76 @@ export async function startWorkerServer(config: WorkerConfig): Promise<{
     CancelGoogleLogin: (call, callback) => {
       callback(null, { status: runtime.cancelGoogleLogin(call.request.sessionId) });
     },
+    StartMcpLogin: async (call, callback) => {
+      try {
+        const result = await runtime.startMcpLogin(call.request.serverName);
+        callback(null, {
+          accepted: true,
+          error: "",
+          authorizationUrl: result.authorizationUrl ?? "",
+          state: result.state ?? "",
+          alreadyAuthorized: result.alreadyAuthorized,
+        });
+      } catch (error) {
+        callback(null, {
+          accepted: false,
+          error: safeErrorDetail(error),
+          authorizationUrl: "",
+          state: "",
+          alreadyAuthorized: false,
+        });
+      }
+    },
+    CompleteMcpLogin: async (call, callback) => {
+      try {
+        if (call.request.oauthError) {
+          await runtime.cancelMcpLogin(call.request.serverName, call.request.state);
+          throw new Error(call.request.oauthErrorDescription || call.request.oauthError);
+        }
+        await runtime.completeMcpLogin(
+          call.request.serverName,
+          call.request.state,
+          call.request.code,
+          call.request.issuer || undefined,
+        );
+        callback(null, { accepted: true, error: "" });
+      } catch (error) {
+        await runtime.cancelMcpLogin(call.request.serverName, call.request.state).catch(() => undefined);
+        callback(null, {
+          accepted: false,
+          error: safeErrorDetail(error),
+        });
+      }
+    },
+    CancelMcpLogin: async (call, callback) => {
+      try {
+        const cancelled = await runtime.cancelMcpLogin(call.request.serverName, call.request.state);
+        callback(null, {
+          status: cancelled ? "cancelled" : "not_pending",
+          error: "",
+        });
+      } catch (error) {
+        callback(null, { status: "unspecified", error: safeErrorDetail(error) });
+      }
+    },
+    LogoutMcp: async (call, callback) => {
+      try {
+        const result = await runtime.logoutMcp(call.request.serverName);
+        callback(null, {
+          accepted: true,
+          error: "",
+          wasConnected: result.wasConnected,
+          cancelledLogin: result.cancelledLogin,
+        });
+      } catch (error) {
+        callback(null, {
+          accepted: false,
+          error: safeErrorDetail(error),
+          wasConnected: false,
+          cancelledLogin: false,
+        });
+      }
+    },
     WatchIntegrationRequests: (call) => {
       const detach = runtime.watchIntegrationRequests((request) => {
         if (!call.destroyed) call.write(request);

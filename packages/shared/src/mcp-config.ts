@@ -1,0 +1,81 @@
+import {
+  mcpNamespace,
+  validateMcpServerConfig,
+  type McpServerConfigResult,
+} from "@earendil-works/pi-mcp";
+
+export type ValidMcpServerConfig = Extract<McpServerConfigResult, { kind: "stdio" | "http" }>;
+
+const METAKIP_MCP_URL = "https://mcp.metakip.com/mcp";
+
+export function parseMcpServerConfigs(raw: string | undefined): Map<string, ValidMcpServerConfig> {
+  let entries: Record<string, unknown> = {};
+  if (raw) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error("TANDOOR_MCP_SERVERS_JSON must contain valid JSON.");
+    }
+    if (!isRecord(parsed)) {
+      throw new Error("TANDOOR_MCP_SERVERS_JSON must be an object with an mcpServers object.");
+    }
+    if (!isRecord(parsed.mcpServers)) {
+      throw new Error("TANDOOR_MCP_SERVERS_JSON must contain an mcpServers object keyed by server name.");
+    }
+    entries = parsed.mcpServers;
+  }
+  if (!Object.hasOwn(entries, "metakip")) {
+    entries = { ...entries, metakip: { type: "http", url: METAKIP_MCP_URL } };
+  }
+
+  const servers = new Map<string, ValidMcpServerConfig>();
+  const namespaces = new Map<string, string>();
+  for (const [name, entry] of Object.entries(entries)) {
+    if (name.length > 64) {
+      throw new Error(`MCP server name "${name}" is too long; names must be at most 64 characters.`);
+    }
+    const result = validateMcpServerConfig(name, entry);
+    if (result.kind === "invalid") throw new Error(result.error);
+    if (result.kind === "http") {
+      const url = new URL(result.config.url);
+      if (url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
+        throw new Error(
+          `MCP server "${name}": remote HTTP servers must use HTTPS; plain HTTP is allowed only on localhost.`,
+        );
+      }
+    }
+    if (result.kind === "stdio" && result.config.oauth !== undefined) {
+      throw new Error(`MCP server "${name}": OAuth is supported only for Streamable HTTP servers.`);
+    }
+    if (result.kind === "stdio" && result.config.env !== undefined) {
+      throw new Error(`MCP server "${name}": static stdio environment values are not supported.`);
+    }
+    if (result.kind === "http" && result.config.headers !== undefined) {
+      throw new Error(`MCP server "${name}": static HTTP headers are not supported; use OAuth instead.`);
+    }
+    if (result.config.enabled === false) continue;
+    const namespace = mcpNamespace(name);
+    const ambiguousWith = namespaces.get(namespace);
+    if (ambiguousWith) {
+      throw new Error(
+        `MCP server names "${ambiguousWith}" and "${name}" share a tool namespace; rename one server.`,
+      );
+    }
+    namespaces.set(namespace, name);
+    servers.set(name, result);
+  }
+  return servers;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]" ||
+    hostname === "::1";
+}
