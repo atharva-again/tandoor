@@ -24,6 +24,7 @@ import { TelegramScheduledWorkAdapter } from "./telegram-scheduled-work-adapter.
 import { TelegramSchedulingIntegration } from "./telegram-scheduling-integration.js";
 import { disableTelegramTopics } from "./telegram-settings.js";
 import { TelegramUI } from "./telegram-ui.js";
+import { VoiceTranscriber } from "./voice-transcriber.js";
 import { WorkerIntegrationBridge, type ServiceIntegration } from "./worker-integration-bridge.js";
 import type { PodmanWorkerManager } from "./worker-manager.js";
 import type { ConnectWorker } from "./worker-client.js";
@@ -80,7 +81,13 @@ export class TelegramGateway {
     const web = new ContextWebService(config.contextDevApiKey);
     services.set("context_web", (_scope, request, signal) => web.execute(request.integrationId, request.operation, request.payloadJson, signal));
     const replyTask = createTelegramReplyTask(ui, connectWorker, deliveryTask);
-    const admissionTask = createTelegramAdmissionTask(ui, connectWorker, replyTask, deliveryTask);
+    const admissionTask = createTelegramAdmissionTask(
+      ui,
+      connectWorker,
+      replyTask,
+      deliveryTask,
+      new VoiceTranscriber((scope) => workers.getSttConnection(scope)),
+    );
     const store = await GatewayWorkStore.open(config.dataDir, [defineExtension({
       name: "tandoor-gateway-work", tasks: [scheduleTask, admissionTask, replyTask, deliveryTask],
     })]);

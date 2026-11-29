@@ -29,13 +29,18 @@ and worker.
 - Only private messages from allowlisted users are handled.
 - `pi-ai` supplies OpenAI Codex OAuth. Tandoor uses no API key.
 
-## Current implementation
+## Current Implementation
 
-Tandoor currently routes Telegram text, photos, and documents through the
-gateway. Photos are included in the model input; uploaded files are persisted
-inside the user's workspace and their paths are given to the
-agent. The `codex_generate_image` tool uses the shared OpenAI Codex subscription
-to generate or edit images in the user's workspace. To send workspace files back to Telegram, the agent can include
+Tandoor routes Telegram text, photos, documents, and voice notes through the
+gateway. The gateway sends voice notes to a local Shruti service, then admits
+the transcript as ordinary text to the worker. If transcription fails, the user
+is asked to send the message as text instead. Temporary audio files are removed
+after transcription. The STT service initializes the Shruti model on startup,
+so the first voice note may take longer while it becomes ready. Photos
+are included in the model input; uploaded files are persisted inside the user's
+workspace and their paths are given to the agent. The `codex_generate_image`
+tool uses the shared OpenAI Codex subscription to generate or edit images in
+the user's workspace. To send workspace files back to Telegram, the agent can include
 `MEDIA:<path>` in its final reply. Tandoor removes the marker and uploads the
 file; only regular files inside that worker's workspace are allowed.
 `/new`, `/compact`, and `/abort` operate on the private conversation;
@@ -245,13 +250,29 @@ two minutes. A Codemode script can set a separate deadline for that one script
 with a first line such as `// @options: {"timeout_ms": 120000}`. This deadline
 is unset by default; it does not override the MCP request timeout.
 
-Build the worker image with
-`podman build -t localhost/tandoor-worker:dev -f Containerfile .` and start
-the gateway with `pnpm run dev`. The existing OpenAI Codex OAuth credential is
-seeded into the shared credential store on first worker startup. `/start`
-greets the user in the private chat.
+Build both the worker and STT images, then start the gateway:
+
+```sh
+podman build -t localhost/tandoor-worker:dev -f Containerfile .
+podman build -t localhost/tandoor-stt:dev -f Containerfile.stt .
+pnpm run dev
+```
+
+The STT image runs the local Shruti model used to transcribe Telegram voice
+notes. The gateway durably submits each note as an idempotent job and checks its
+status without holding a request open while it waits. Both services can restart
+without losing the message, queued work, or a completed transcript. The gateway
+keeps its audio while the job is queued or running. After saving a transcript,
+or recording a final transcription failure, the gateway removes the audio from
+its current receipt and saved history. The STT service drops its audio when the
+job finishes and retains the result for retries. Old completed STT jobs are
+cleaned up after 30 days. If STT is temporarily unavailable, text messages and
+commands continue to work while voice notes remain queued for retry. The existing OpenAI Codex
+OAuth credential is seeded into the shared credential store on first worker
+startup. `/start` greets the user in the private chat.
 
 Rebuild the worker image after changes to worker code or the gRPC protocol.
+Rebuild the STT image after changes to its Python service.
 The gateway rejects incompatible worker protocols with a rebuild instruction.
 `pnpm run protocol:generate` derives TypeScript types from `worker.proto`; the
 typecheck and worker image build both run it automatically.

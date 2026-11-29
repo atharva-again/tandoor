@@ -26,6 +26,7 @@ export class TelegramMessageHandler {
     if ("forum_topic_created" in ctx.message) return;
     if (await google.handleGoogleLoginReply(ctx, identity)) return;
     const rawText = messageText(ctx);
+    const voiceNote = "voice" in ctx.message && Boolean(ctx.message.voice);
     let attachments: TelegramAttachment[] = [];
     let notice = "";
     try { attachments = await telegramAttachments(ctx, this.options.token); }
@@ -41,7 +42,7 @@ export class TelegramMessageHandler {
         attachments, senderId: String(identity.senderId), senderName: senderName(ctx),
         chatId: String(identity.chatId),
         timestampMs: ctx.message.date * 1000,
-      }, identity);
+      }, identity, voiceNote);
     } catch (error) {
       // The poller must not acknowledge an update whose local receipt was not confirmed.
       throw new TelegramReceiptWriteFailed("Could not durably accept the Telegram message.", { cause: error });

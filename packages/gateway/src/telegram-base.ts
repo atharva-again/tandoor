@@ -66,6 +66,12 @@ async function downloadAttachment(
 export async function telegramAttachments(ctx: Context, token: string): Promise<TelegramAttachment[]> {
   const message = ctx.message;
   if (!message) return [];
+  if ("voice" in message && message.voice) {
+    const voice = message.voice;
+    return [await downloadAttachment(
+      ctx, token, voice.file_id, `voice-${message.message_id}.oga`, voice.mime_type || "audio/ogg", voice.file_size,
+    )];
+  }
   if ("photo" in message && message.photo?.length) {
     const photo = message.photo.reduce((largest, current) => current.width * current.height > largest.width * largest.height ? current : largest);
     return [await downloadAttachment(ctx, token, photo.file_id, `photo-${message.message_id}.jpg`, "image/jpeg", photo.file_size)];
