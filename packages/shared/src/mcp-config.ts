@@ -7,6 +7,8 @@ import {
 export type ValidMcpServerConfig = Extract<McpServerConfigResult, { kind: "stdio" | "http" }>;
 
 const METAKIP_MCP_URL = "https://mcp.metakip.com/mcp";
+const METAKIP_OAUTH_SCOPE =
+  "offline_access pages:read pages:comment pages:write";
 
 export function parseMcpServerConfigs(raw: string | undefined): Map<string, ValidMcpServerConfig> {
   let entries: Record<string, unknown> = {};
@@ -26,7 +28,14 @@ export function parseMcpServerConfigs(raw: string | undefined): Map<string, Vali
     entries = parsed.mcpServers;
   }
   if (!Object.hasOwn(entries, "metakip")) {
-    entries = { ...entries, metakip: { type: "http", url: METAKIP_MCP_URL } };
+    entries = {
+      ...entries,
+      metakip: {
+        type: "http",
+        url: METAKIP_MCP_URL,
+        oauth: { scope: METAKIP_OAUTH_SCOPE },
+      },
+    };
   }
 
   const servers = new Map<string, ValidMcpServerConfig>();
