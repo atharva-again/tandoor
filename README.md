@@ -188,8 +188,9 @@ Optional:
 - `TANDOOR_MCP_OAUTH_REDIRECT_URI` (optional public HTTPS callback; defaults to the Google callback host with the MCP callback path)
 
 Metakip is built in at `https://mcp.metakip.com/mcp`; connect your account in a
-private chat with `/login_metakip`. Tandoor uses Metakip's OAuth consent flow,
-and each user's tokens are stored in that user's worker volume. Use
+private chat with `/login_metakip`. Tandoor requests `offline_access` so each
+user's Metakip access token can be refreshed without repeating sign-in. Tokens
+are stored in that user's worker volume. Use
 `/cancel_login_metakip` to cancel an in-progress sign-in and `/logout_metakip`
 to disconnect Tandoor's local credentials. This does not revoke the grant at
 Metakip; remove Tandoor from Metakip's connected apps to revoke it there.
