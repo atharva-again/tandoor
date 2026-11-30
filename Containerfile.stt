@@ -21,7 +21,7 @@ RUN echo "b189e954aaed4a9fd41acbad3ac05e486381e96325b22a4c695b9ea5153d7065  /opt
     && HF_HUB_OFFLINE=0 HF_HOME=/opt/hf-cache XDG_CACHE_HOME=/opt/cache \
        /app/packages/worker/python/.venv/bin/python -c 'from cactus import Whistle; Whistle("/opt/models/shruti.cact")' \
     && chown -R tandoor:tandoor /opt/models /opt/cache /opt/hf-cache /tandoor
-COPY packages/worker/python/stt_service.py ./stt_service.py
+COPY packages/worker/voice/*.py packages/worker/python/stt_service.py ./
 USER tandoor
 EXPOSE 8000
 CMD ["/app/packages/worker/python/.venv/bin/python", "/app/stt_service.py"]

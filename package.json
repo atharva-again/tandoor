@@ -38,7 +38,9 @@
     "abort-controller": "3.0.0",
     "context.dev": "3.30.0",
     "croner": "^10.0.1",
+    "entities": "4.5.0",
     "grammy": "^1.46.0",
+    "marked": "18.3.0",
     "proper-lockfile": "^4.1.2"
   }
 }

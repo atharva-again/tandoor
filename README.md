@@ -33,10 +33,18 @@ and worker.
 
 Tandoor routes Telegram text, photos, documents, and voice notes through the
 gateway. The gateway sends voice notes to a local Shruti service, then admits
-the transcript as ordinary text to the worker. If transcription fails, the user
-is asked to send the message as text instead. Temporary audio files are removed
-after transcription. The STT service initializes the Shruti model on startup,
-so the first voice note may take longer while it becomes ready. Photos
+the transcript as ordinary text to the worker. Voice-note replies are spoken
+with the local Mithi v2 Flash model using its Ahana voice. Replies too long for
+the caption show a short preview, and **Read More** sends the complete original
+reply as text or, if it exceeds Telegram's message limit, as a Markdown file.
+If synthesis fails or Telegram rejects the voice format, the text reply is
+delivered instead, unless the chat is unreachable. If Telegram may already
+have received the upload, the bot reports that it could not confirm delivery
+rather than sending the reply again. Text input continues to receive text replies.
+If transcription fails, the user is asked to
+send the message as text instead. Temporary input audio is removed after
+transcription. STT initializes its model on startup; the TTS service starts on
+the first voice reply, so that reply may take longer while Mithi loads. Photos
 are included in the model input; uploaded files are persisted inside the user's
 workspace and their paths are given to the agent. The `codex_generate_image`
 tool uses the shared OpenAI Codex subscription to generate or edit images in
@@ -250,11 +258,12 @@ two minutes. A Codemode script can set a separate deadline for that one script
 with a first line such as `// @options: {"timeout_ms": 120000}`. This deadline
 is unset by default; it does not override the MCP request timeout.
 
-Build both the worker and STT images, then start the gateway:
+Build the worker, STT, and TTS images, then start the gateway:
 
 ```sh
 podman build -t localhost/tandoor-worker:dev -f Containerfile .
 podman build -t localhost/tandoor-stt:dev -f Containerfile.stt .
+podman build -t localhost/tandoor-tts:dev -f Containerfile.tts .
 pnpm run dev
 ```
 
@@ -266,13 +275,39 @@ keeps its audio while the job is queued or running. After saving a transcript,
 or recording a final transcription failure, the gateway removes the audio from
 its current receipt and saved history. The STT service drops its audio when the
 job finishes and retains the result for retries. Old completed STT jobs are
-cleaned up after 30 days. If STT is temporarily unavailable, text messages and
-commands continue to work while voice notes remain queued for retry. The existing OpenAI Codex
-OAuth credential is seeded into the shared credential store on first worker
-startup. `/start` greets the user in the private chat.
+cleaned up after 30 days. The gateway transcribes voice notes independently of
+worker admission order. If STT is temporarily unavailable, the gateway retries
+until three minutes after accepting the note, then asks for text, even if an
+earlier message is still waiting for admission. A confirmed model load failure
+skips retries. The existing
+OpenAI Codex OAuth credential is seeded into the shared credential store on
+first worker startup. `/start` greets the user in the private chat.
+
+Voice replies are synthesized as durable, authenticated Mithi jobs. The TTS
+service queues one inference at a time, persists completed audio for gateway
+retries, and removes old jobs after seven days. The gateway retries transient
+failures when retrieving completed audio before falling back to text. The
+**Read More** button retains the reply text, not attachments, for seven days.
+Callback deduplication expires with the button. Pending **Read More** attempts
+stop at expiry. Neither the reply nor its failure notice is retried when
+Telegram may already have accepted it.
+Expired requests are not started, and results that finish after the request
+deadline are discarded. Running inference has its own execution limit; a
+request expiring does not restart the shared service. If model initialization
+fails, the service marks queued jobs as failed and clears their inputs.
+Both services can return completed results while the model reloads. Neither
+voice container is required to start text workers.
 
 Rebuild the worker image after changes to worker code or the gRPC protocol.
-Rebuild the STT image after changes to its Python service.
+Rebuild the STT image after changes to its Shruti adapter, and the TTS image
+after changes to its Mithi adapter or pinned model. Rebuild both images after
+changes to the shared voice-job runtime. The gateway checks for rebuilt images
+every 30 seconds while a voice service is connected and on startup or
+reconnection. Job requests reuse the HTTP endpoint between checks. If the
+optional TTS image is missing, voice replies fall back to text without waiting
+for the synthesis deadline. The services use the same job schema in separate
+databases. The STT database remains readable by the previous STT image if you
+roll back.
 The gateway rejects incompatible worker protocols with a rebuild instruction.
 `pnpm run protocol:generate` derives TypeScript types from `worker.proto`; the
 typecheck and worker image build both run it automatically.
