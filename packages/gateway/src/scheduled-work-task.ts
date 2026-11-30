@@ -5,7 +5,7 @@ import {
 } from "../../shared/src/schedule-model.js";
 import type { AgentResponse } from "../../shared/src/agent-response.js";
 import { ScheduleBook, TASK_NAME, finishSchedule, ownsSchedule, scheduleBookKey } from "./schedule-state.js";
-import type { ResponseDeliveryTask } from "./response-delivery.js";
+import { queueResponseDelivery, type ResponseDeliveryTask } from "./response-delivery.js";
 
 export type ScheduledExecution =
   | { status: "busy" }
@@ -89,7 +89,7 @@ export function createScheduledWorkTask(adapter: ScheduledWorkAdapter, deliveryT
         await runtime.commit(async (tx) => {
           const book = await tx.doc(ScheduleBook, targetKey(task), null);
           if (!ownsSchedule(book, link(task))) return aborted;
-          const deliveryTaskId = await tx.createTask(deliveryTask, {
+          const deliveryTaskId = await queueResponseDelivery(tx, deliveryTask, {
             target: task.input.target, response, scheduleId: link(task).scheduleId, scheduleTaskId: task.id,
             deliveryId: occurrenceId(task.input, task.id, scheduledAt),
           }, { ownership: { kind: "task", taskId: task.id }, conversationId: task.conversationId });

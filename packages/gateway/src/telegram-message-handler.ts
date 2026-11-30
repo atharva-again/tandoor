@@ -6,8 +6,7 @@ import type { TelegramUI } from "./telegram-ui.js";
 import type { TelegramGoogleAuth } from "./telegram-google-auth.js";
 import type { TelegramCommands } from "./telegram-commands.js";
 import type { TelegramInbox } from "./telegram-inbox.js";
-
-export class TelegramReceiptWriteFailed extends Error {}
+import { TelegramReceiptWriteFailed } from "./telegram-receipt.js";
 
 /** Decode transport input, route commands, then await durable admission. No execution queue lives here. */
 export class TelegramMessageHandler {

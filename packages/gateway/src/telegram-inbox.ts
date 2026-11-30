@@ -1,65 +1,204 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineDocFamily, defineTask, type TaskId } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily, defineTask, type ConversationId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import { status as grpcStatus } from "@grpc/grpc-js";
 import { isAdmitted, type AgentMessage } from "../../shared/src/grpc.js";
-import { restoreAttachment, storeAttachment, type ResponseAttachment } from "../../shared/src/agent-response.js";
+import { isAgentResponse, restoreAttachment, storeAttachment, type ResponseAttachment } from "../../shared/src/agent-response.js";
+import { isScheduledWorkTarget } from "../../shared/src/schedule-model.js";
 import type { TelegramMessageIdentity } from "../../shared/src/scope.js";
 import type { GatewayWorkStore } from "./gateway-work-store.js";
-import type { ResponseDeliveryTask } from "./response-delivery.js";
+import { queueResponseDelivery, type ResponseDeliveryTask } from "./response-delivery.js";
 import type { ReplyInput, TelegramReplyTask } from "./telegram-replies.js";
 import { telegramIdentityForTarget, telegramTarget } from "./telegram-destination.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import { unary, type ConnectWorker } from "./worker-client.js";
-import {
-  VoiceTranscriber,
-  VoiceTranscriptionBusy,
-  VoiceTranscriptionMissing,
-  VoiceTranscriptionUnavailable,
-} from "./voice-transcriber.js";
+import type { VoiceJobOperation } from "./voice-job-client.js";
+import type { VoiceTranscriber } from "./voice-transcriber.js";
 
 type StoredMessage = Omit<AgentMessage, "attachments"> & {
   attachments: ResponseAttachment[];
-  voiceNote?: boolean;
-  voiceTranscript?: string;
 };
+type ReadyMessage = { kind: "ready"; message: StoredMessage; replyMode: "voice" | "text" };
+type AwaitingTranscript = { kind: "awaiting-transcript"; message: StoredMessage; taskId: TaskId };
+type PendingMessage = ReadyMessage | AwaitingTranscript | { kind: "legacy-voice"; message: StoredMessage };
 
-const InputReceipt = defineDocFamily<{ taskId: number | null; pending: StoredMessage | null }, null>({
+const TRANSCRIPTION_TIMEOUT_MS = 3 * 60_000;
+const transcriptionFailure = "I couldn't transcribe that voice message. Please send it as text instead.";
+const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
+const aborted = { status: "terminal", outcome: { status: "aborted" } } as const;
+
+type AdmissionInput = Pick<ReplyInput, "target" | "reference"> & { previous: TaskId | null };
+type AdmissionCheckpoint =
+  | { phase: "prepare"; attempt: number }
+  | { phase: "admit"; attempt: number };
+type TranscriptionInput = Pick<AdmissionInput, "target" | "reference"> & { deadlineAt: number };
+
+function transcribedMessage(message: StoredMessage, transcript: string): ReadyMessage {
+  return {
+    kind: "ready",
+    replyMode: "voice",
+    message: { ...message, text: [message.text.trim(), transcript].filter(Boolean).join("\n\n"), attachments: [] },
+  };
+}
+
+const InputReceipt = defineDocFamily<{ taskId: TaskId | null; pending: PendingMessage | null }, null>({
   // Existing receipts already have a delivery owner and must not admit again.
-  kind: "tandoor.telegram-reply", version: 2, family: true, scope: "session",
+  kind: "tandoor.telegram-reply", version: 3, family: true, scope: "session",
   initial: () => ({ taskId: null, pending: null }),
-  migrate(value) {
-    const { taskId } = value;
+  migrate({ taskId, pending }, fromVersion) {
     if (taskId !== null && typeof taskId !== "number") throw new Error("The legacy Telegram receipt is invalid.");
-    return { taskId, pending: null };
+    const receiptId = taskId as TaskId | null;
+    if (fromVersion === 1 || pending === null) return { taskId: receiptId, pending: null };
+    if (!pending || typeof pending !== "object" || Array.isArray(pending)) {
+      throw new Error("The legacy Telegram input is invalid.");
+    }
+    const { channel, requestId, conversationKey, senderId, senderName, chatId, timestampMs, text, attachments, voiceNote, voiceTranscript } = pending;
+    const content = { text, attachments };
+    if (!isAgentResponse(content) || typeof channel !== "string" || typeof requestId !== "string" ||
+      typeof conversationKey !== "string" || typeof senderId !== "string" || typeof senderName !== "string" ||
+      typeof chatId !== "string" || typeof timestampMs !== "number") {
+      throw new Error("The legacy Telegram input is invalid.");
+    }
+    const message = { channel, requestId, conversationKey, senderId, senderName, chatId, timestampMs, ...content };
+    if (voiceNote !== true) return { taskId: receiptId, pending: { kind: "ready", replyMode: "text", message } };
+    return {
+      taskId: receiptId,
+      pending: typeof voiceTranscript === "string" && voiceTranscript
+        ? transcribedMessage(message, voiceTranscript)
+        : { kind: "legacy-voice", message },
+    };
   },
-  // Voice audio is private payload, not receipt history. Once it is no longer
-  // needed, checkpoint the smaller value so SQLite drops the prior audio revision.
-  checkpointWhen(value) {
-    const pending = value.pending;
-    if (pending === null) return true;
-    return typeof pending === "object" && pending !== null && !Array.isArray(pending) &&
-      pending.voiceNote === true && typeof pending.voiceTranscript === "string" &&
-      Array.isArray(pending.attachments) && pending.attachments.length === 0;
-  },
+  // Scrub legacy audio history when moving the input into the task-scoped document.
+  checkpointWhen: () => true,
 });
-const AdmissionLane = defineDocFamily<{ tail: number | null }, null>({
+const TranscriptionAudio = defineDoc<{ data: string | null }>({
+  kind: "tandoor.telegram-transcription-audio", version: 1, scope: "task",
+  initial: () => ({ data: null }), checkpointWhen: () => true,
+});
+const AdmissionLane = defineDocFamily<{ tail: TaskId | null }, null>({
   kind: "tandoor.telegram-admission-lane", version: 1, family: true, scope: "session",
   initial: () => ({ tail: null }), checkpointWhen: () => false,
 });
 
+function background(conversationId: ConversationId) {
+  return { conversationId, ownership: { kind: "conversation" }, background: true } as const;
+}
+
+/** Voice processing must be runnable even while worker admissions ahead of it are stalled. */
+export function createTelegramTranscriptionTask(ui: TelegramUI, transcriber: VoiceTranscriber) {
+  return defineTask<TranscriptionInput, { phase: "transcribe"; operation: VoiceJobOperation }, null>({
+    name: "tandoor.telegram-transcription", version: 1,
+    initial: () => ({ phase: "transcribe", operation: "submit" }),
+    phases: {
+      transcribe: async ({ input, state, id }, runtime, context) => {
+        const { target, reference, deadlineAt } = input;
+        const key = reference.requestId;
+        const identity = telegramIdentityForTarget(target);
+        if (!ui.isAllowed(identity)) {
+          await runtime.commit(() => aborted, context);
+          return;
+        }
+        const step = await transcriber.advance(
+          { scope: target.scope, requestId: key, deadlineAt },
+          state.checkpoint.operation,
+          async () => {
+            const audio = await runtime.snapshot(TranscriptionAudio, id, context);
+            if (!audio?.data) throw new Error("The voice message is invalid.");
+            return Buffer.from(audio.data, "base64");
+          },
+          runtime,
+        );
+        if (step.kind === "retry") {
+          await runtime.sleepUntil(step.at, { phase: "transcribe", operation: step.operation }, context);
+          return;
+        }
+        const transcript = step.kind === "done" ? step.result.trim() : "";
+        if (!transcript) {
+          runtime.report(step.kind === "failed" ? step.error : new Error("No speech was recognized."));
+          await runtime.commit(() => completed, context);
+          return;
+        }
+        await runtime.commit(async (tx) => {
+          const receipt = await tx.doc(InputReceipt, key, null);
+          if (receipt.pending?.kind !== "awaiting-transcript" || receipt.pending.taskId !== id) return aborted;
+          receipt.pending = transcribedMessage(receipt.pending.message, transcript);
+          return completed;
+        }, context);
+      },
+    },
+    abort: async (_task, runtime, context) => {
+      await runtime.commit(() => aborted, context);
+    },
+  });
+}
+
+type TelegramTranscriptionTask = ReturnType<typeof createTelegramTranscriptionTask>;
+
+async function queueTranscription(
+  tx: Tx, task: TelegramTranscriptionTask, owner: TaskId, input: TranscriptionInput, message: StoredMessage,
+): Promise<AwaitingTranscript> {
+  const taskId = await tx.createTask(task, input, { ownership: { kind: "task", taskId: owner } });
+  (await tx.doc(TranscriptionAudio, taskId)).data = message.attachments.length === 1
+    ? message.attachments[0]?.data ?? null : null;
+  return { kind: "awaiting-transcript", message: { ...message, attachments: [] }, taskId };
+}
+
 export function createTelegramAdmissionTask(
   ui: TelegramUI, connectWorker: ConnectWorker, replyTask: TelegramReplyTask, deliveryTask: ResponseDeliveryTask,
-  transcriber: VoiceTranscriber,
+  transcriptionTask: TelegramTranscriptionTask,
 ) {
-  return defineTask<ReplyInput & { previous: number | null },
-    { phase: "order" } | { phase: "admit"; attempt: number; voiceSubmitted: boolean }, null>({
-    name: "tandoor.telegram-admission", version: 1,
-    initial: () => ({ phase: "order" }),
+  return defineTask<AdmissionInput, AdmissionCheckpoint, null>({
+    name: "tandoor.telegram-admission", version: 2,
+    initial: () => ({ phase: "prepare", attempt: 0 }),
+    migrate(input, checkpoint) {
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        throw new Error("The legacy Telegram admission input is invalid.");
+      }
+      const { target, reference, previous } = input;
+      if (!isScheduledWorkTarget(target) || !reference || typeof reference !== "object" || Array.isArray(reference) ||
+        typeof reference.requestId !== "string" || typeof reference.conversationKey !== "string" ||
+        (previous !== null && typeof previous !== "number")) {
+        throw new Error("The legacy Telegram admission input is invalid.");
+      }
+      if (!checkpoint || typeof checkpoint !== "object" || Array.isArray(checkpoint)) {
+        throw new Error("The legacy Telegram admission checkpoint is invalid.");
+      }
+      const attempt = checkpoint.phase === "order" ? 0 : checkpoint.phase === "admit" ? checkpoint.attempt : undefined;
+      if (typeof attempt !== "number") {
+        throw new Error("The legacy Telegram admission checkpoint is invalid.");
+      }
+      return {
+        input: { target, reference: { requestId: reference.requestId, conversationKey: reference.conversationKey }, previous: previous as TaskId | null },
+        checkpoint: { phase: "prepare", attempt },
+      };
+    },
     phases: {
-      order: async ({ input }, runtime, context) => {
+      prepare: async ({ id, input, state }, runtime, context) => {
+        const { previous, target, reference } = input;
+        const checkpoint = { phase: "admit", attempt: state.checkpoint.attempt } as const;
         await runtime.commit(async (tx) => {
-          const prior = input.previous === null ? undefined : await tx.task(input.previous as TaskId);
-          const checkpoint = { phase: "admit", attempt: 0, voiceSubmitted: false } as const;
+          const receipt = await tx.doc(InputReceipt, reference.requestId, null);
+          if (receipt.pending?.kind === "legacy-voice") {
+            receipt.pending = await queueTranscription(tx, transcriptionTask, id, {
+              target, reference, deadlineAt: runtime.now() + TRANSCRIPTION_TIMEOUT_MS,
+            }, receipt.pending.message);
+            return { status: "waiting", on: [receipt.pending.taskId], policy: "allSettled", checkpoint: state.checkpoint };
+          }
+          if (receipt.pending?.kind === "awaiting-transcript") {
+            const child = await tx.task(receipt.pending.taskId);
+            if (child && child.state.status !== "terminal") {
+              return { status: "waiting", on: [child.id], policy: "allSettled", checkpoint: state.checkpoint };
+            }
+          }
+          const prior = previous === null ? undefined : await tx.task(previous);
+          if (receipt.pending?.kind === "awaiting-transcript") {
+            // No transcript was committed. Handle every terminal outcome before waiting on the lane.
+            receipt.pending = null;
+            if (ui.isAllowed(telegramIdentityForTarget(target))) {
+              await queueResponseDelivery(tx, deliveryTask, {
+                target, deliveryId: reference.requestId, response: { text: transcriptionFailure, attachments: [] },
+              }, background(runtime.conversationId));
+            }
+          }
           return prior && prior.state.status !== "terminal"
             ? { status: "waiting", on: [prior.id], policy: "allSettled", checkpoint }
             : { status: "running", checkpoint };
@@ -68,153 +207,67 @@ export function createTelegramAdmissionTask(
       admit: async ({ input, state }, runtime, context) => {
         const { reference, target } = input;
         const key = reference.requestId;
-        const allowed = ui.isAllowed(telegramIdentityForTarget(target));
-        let rejected = false;
+        if (!ui.isAllowed(telegramIdentityForTarget(target))) {
+          await runtime.commit(async (tx) => {
+            (await tx.doc(InputReceipt, key, null)).pending = null;
+            return aborted;
+          }, context);
+          return;
+        }
+        const pending = (await runtime.snapshot(InputReceipt, key, context))?.pending;
+        if (pending === null) {
+          await runtime.commit(() => completed, context);
+          return;
+        }
+        if (pending?.kind !== "ready") throw new Error("The durable Telegram input is not ready for admission.");
+
         let failureMessage: string | undefined;
-        if (allowed) {
-          const pending = (await runtime.snapshot(InputReceipt, key, context))?.pending;
-          if (!pending) throw new Error("The durable Telegram input is missing.");
-          let text = pending.text;
-          if (pending.voiceNote) {
-            try {
-              let transcript = pending.voiceTranscript;
-              if (transcript === undefined) {
-                if (pending.attachments.length !== 1) throw new Error("The voice message is invalid.");
-                if (!state.checkpoint.voiceSubmitted) {
-                  await transcriber.submit(
-                    target.scope,
-                    Buffer.from(pending.attachments[0]!.data, "base64"),
-                    key,
-                    runtime.signal,
-                  );
-                  await runtime.commit(async () => ({
-                    status: "running",
-                    checkpoint: { ...state.checkpoint, voiceSubmitted: true },
-                  }), context);
-                  return;
-                }
-                const result = await transcriber.status(target.scope, key, runtime.signal);
-                if (result.state === "failed") {
-                  if (result.retryable) {
-                    await runtime.sleepUntil(runtime.now() + 2_000, {
-                      ...state.checkpoint,
-                      voiceSubmitted: false,
-                    }, context);
-                    return;
-                  }
-                  throw new Error(result.error || "Shruti could not transcribe the voice note.");
-                }
-                if (result.state !== "done") {
-                  await runtime.sleepUntil(runtime.now() + 2_000, state.checkpoint, context);
-                  return;
-                }
-                const freshTranscript = result.text;
-                await runtime.commit(async (tx) => {
-                  const receipt = await tx.doc(InputReceipt, key, null);
-                  if (!receipt.pending) throw new Error("The durable Telegram input is missing.");
-                  receipt.pending.voiceTranscript = freshTranscript;
-                  receipt.pending.attachments = [];
-                  return { status: "running", checkpoint: state.checkpoint };
-                }, context);
-                transcript = freshTranscript;
-              }
-              if (!transcript) throw new Error("No speech was recognized.");
-              text = [text.trim(), transcript].filter(Boolean).join("\n\n");
-            } catch (error) {
-              runtime.signal.throwIfAborted();
-              runtime.report(error);
-              if (error instanceof VoiceTranscriptionMissing) {
-                await runtime.sleepUntil(runtime.now() + 2_000, {
-                  ...state.checkpoint,
-                  voiceSubmitted: false,
-                }, context);
-                return;
-              }
-              if (error instanceof VoiceTranscriptionUnavailable || error instanceof VoiceTranscriptionBusy) {
-                await runtime.sleepUntil(runtime.now() + 2_000, {
-                  phase: "admit",
-                  attempt: state.checkpoint.attempt,
-                  voiceSubmitted: state.checkpoint.voiceSubmitted,
-                }, context);
-                return;
-              }
-              await runtime.commit(async (tx) => {
-                (await tx.doc(InputReceipt, key, null)).pending = null;
-                await tx.createTask(deliveryTask, {
-                  target,
-                  deliveryId: key,
-                  response: {
-                    text: "I couldn't transcribe that voice message. Please send it as text instead.",
-                    attachments: [],
-                  },
-                }, {
-                  conversationId: runtime.conversationId,
-                  ownership: { kind: "conversation" },
-                  background: true,
-                });
-                return { status: "terminal", outcome: { status: "completed", result: null } };
-              }, context);
-              return;
-            }
-          }
-          try {
-            const worker = await connectWorker(target.scope);
-            const message = {
-              ...pending,
-              text,
-              attachments: pending.voiceNote ? [] : pending.attachments.map(restoreAttachment),
-            };
-            const receipt = await unary(
-              worker,
-              "admitMessage",
-              { message, onlyIfIdle: false },
-              { signal: runtime.signal, timeoutMs: 17 * 60_000 },
-            );
-            if (!isAdmitted(receipt)) throw new Error(`The worker did not admit the Telegram input (${receipt.status}).`);
-          } catch (error) {
-            runtime.signal.throwIfAborted();
-            runtime.report(error);
-            const status = error instanceof Error && "code" in error ? error.code : undefined;
-            rejected = status === grpcStatus.INVALID_ARGUMENT ||
-              status === grpcStatus.RESOURCE_EXHAUSTED;
-            if (status === grpcStatus.RESOURCE_EXHAUSTED) {
-              failureMessage = pending.voiceNote
-                ? "Voice transcription is busy. Please try again shortly."
-                : "Tandoor is busy. Please try again shortly.";
-            }
-            if (!rejected) {
-              const { attempt } = state.checkpoint;
-              await runtime.sleepUntil(runtime.now() + Math.min(60_000, 2_000 * 2 ** attempt), {
-                phase: "admit", attempt: Math.min(attempt + 1, 5), voiceSubmitted: state.checkpoint.voiceSubmitted,
-              }, context);
-              return;
-            }
+        try {
+          const worker = await connectWorker(target.scope);
+          const message = { ...pending.message, attachments: pending.message.attachments.map(restoreAttachment) };
+          const receipt = await unary(
+            worker, "admitMessage", { message, onlyIfIdle: false }, { signal: runtime.signal, timeoutMs: 17 * 60_000 },
+          );
+          if (!isAdmitted(receipt)) throw new Error(`The worker did not admit the Telegram input (${receipt.status}).`);
+        } catch (error) {
+          runtime.signal.throwIfAborted();
+          runtime.report(error);
+          const status = error instanceof Error && "code" in error ? error.code : undefined;
+          if (status === grpcStatus.RESOURCE_EXHAUSTED) {
+            failureMessage = "Tandoor is busy. Please try again shortly.";
+          } else if (status === grpcStatus.INVALID_ARGUMENT) {
+            failureMessage = "Tandoor couldn't process this message. Please try again or send it as text.";
+          } else {
+            const { attempt } = state.checkpoint;
+            await runtime.sleepUntil(runtime.now() + Math.min(60_000, 2_000 * 2 ** attempt), {
+              phase: "admit", attempt: Math.min(attempt + 1, 5),
+            }, context);
+            return;
           }
         }
         await runtime.commit(async (tx) => {
           (await tx.doc(InputReceipt, key, null)).pending = null;
-          const options = { conversationId: runtime.conversationId, ownership: { kind: "conversation" }, background: true } as const;
-          if (!allowed) return { status: "terminal", outcome: { status: "aborted" } };
-          if (rejected) {
-            await tx.createTask(deliveryTask, {
+          const options = background(runtime.conversationId);
+          if (failureMessage !== undefined) {
+            await queueResponseDelivery(tx, deliveryTask, {
               target, deliveryId: key,
-              response: {
-                text: failureMessage ??
-                  "Tandoor couldn't process this message. Please try again or send it as text.",
-                attachments: [],
-              },
+              response: { text: failureMessage, attachments: [] },
             }, options);
           } else {
-            await tx.createTask(replyTask, { target, reference }, options);
+            await tx.createTask(replyTask, {
+              target,
+              reference,
+              ...(pending.replyMode === "voice" ? { voiceResponse: true } : {}),
+            }, options);
           }
-          return { status: "terminal", outcome: { status: "completed", result: null } };
+          return completed;
         }, context);
       },
     },
     abort: async ({ input }, runtime, context) => {
       await runtime.commit(async (tx) => {
         (await tx.doc(InputReceipt, input.reference.requestId, null)).pending = null;
-        return { status: "terminal", outcome: { status: "aborted" } };
+        return aborted;
       }, context);
     },
   });
@@ -224,6 +277,7 @@ export class TelegramInbox {
   constructor(
     private readonly store: GatewayWorkStore,
     private readonly task: ReturnType<typeof createTelegramAdmissionTask>,
+    private readonly transcriptionTask: TelegramTranscriptionTask,
   ) {}
 
   /** Accept locally before Telegram acknowledgement. Only admission, not runs, is ordered here. */
@@ -234,17 +288,23 @@ export class TelegramInbox {
       const receipt = await tx.doc(InputReceipt, requestId, null);
       if (receipt.taskId !== null) return;
       const lane = await tx.doc(AdmissionLane, conversationKey, null);
-      receipt.pending = {
+      const stored = {
         ...message,
         attachments: message.attachments.map(storeAttachment),
-        voiceNote,
       };
-      receipt.taskId = await tx.createTask(this.task, {
+      const input: AdmissionInput = {
         reference: { conversationKey, requestId },
         target: telegramTarget(identity, message.senderName),
         previous: lane.tail,
-      }, { conversationId: store.rootId, ownership: { kind: "conversation" }, background: true });
-      lane.tail = receipt.taskId;
+      };
+      const id = await tx.createTask(this.task, input, background(store.rootId));
+      receipt.pending = voiceNote
+        ? await queueTranscription(tx, this.transcriptionTask, id, {
+          target: input.target, reference: input.reference,
+          deadlineAt: Date.now() + TRANSCRIPTION_TIMEOUT_MS,
+        }, stored)
+        : { kind: "ready", replyMode: "text", message: stored };
+      receipt.taskId = lane.tail = id;
     }, BACKGROUND_CONTEXT);
   }
 }

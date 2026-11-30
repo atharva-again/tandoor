@@ -1,20 +1,25 @@
 import { defineTask, type TaskId } from "@earendil-works/pi-durable";
 import type { MessageReference } from "../../shared/src/grpc.js";
 import type { ScheduledWorkTarget } from "../../shared/src/schedule-model.js";
-import type { ResponseDeliveryTask } from "./response-delivery.js";
+import { queueResponseDelivery, type ResponseDeliveryTask } from "./response-delivery.js";
+import { discardTelegramStatus } from "./telegram-delivery.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
 import { TelegramResponsePresenter } from "./telegram-response-presenter.js";
 import { withTelegramDeadline } from "./telegram-send-policy.js";
+import { speechText } from "./telegram-speech-text.js";
+import { queueVoiceReply, type VoiceReplyTask } from "./telegram-voice-reply.js";
 import { collectResponse, unary, type ConnectWorker } from "./worker-client.js";
 import type { TelegramUI } from "./telegram-ui.js";
 
-export type ReplyInput = { reference: MessageReference; target: ScheduledWorkTarget };
+export type ReplyInput = { reference: MessageReference; target: ScheduledWorkTarget; voiceResponse?: boolean };
 type ReplyCheckpoint =
   | { phase: "prepare" }
   | { phase: "watch"; statusMessageId?: number }
-  | { phase: "done"; deliveryTaskId: number };
+  | { phase: "done"; deliveryTaskId: TaskId };
 
-export function createTelegramReplyTask(ui: TelegramUI, connectWorker: ConnectWorker, deliveryTask: ResponseDeliveryTask) {
+export function createTelegramReplyTask(
+  ui: TelegramUI, connectWorker: ConnectWorker, deliveryTask: ResponseDeliveryTask, voiceReplyTask: VoiceReplyTask,
+) {
   const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
   return defineTask<ReplyInput, ReplyCheckpoint, null>({
     name: "tandoor.telegram-reply", version: 1,
@@ -45,10 +50,7 @@ export function createTelegramReplyTask(ui: TelegramUI, connectWorker: ConnectWo
         const identity = telegramIdentityForTarget(target);
         const { statusMessageId } = state.checkpoint;
         if (!ui.isAllowed(identity)) {
-          if (statusMessageId !== undefined) {
-            await withTelegramDeadline((signal) =>
-              ui.bot.api.deleteMessage(identity.chatId, statusMessageId, signal), runtime.signal).catch(() => undefined);
-          }
+          await discardTelegramStatus(ui, target, statusMessageId, runtime.signal);
           await runtime.commit(() => completed, context);
           return;
         }
@@ -71,16 +73,27 @@ export function createTelegramReplyTask(ui: TelegramUI, connectWorker: ConnectWo
           await presenter?.stop();
         }
         const presentation = presenter?.presentation();
+        const delivery = {
+          target, deliveryId: reference.requestId, response,
+          ...(presentation ? { presentation } : {}),
+        };
+        let spokenText = "";
+        if (input.voiceResponse) {
+          try { spokenText = speechText(response.text); }
+          catch (error) { runtime.report(error); }
+        }
         await runtime.commit(async (tx) => {
-          const deliveryTaskId = await tx.createTask(deliveryTask, {
-            target, deliveryId: reference.requestId, response,
-            ...(presentation ? { presentation } : {}),
-          }, { ownership: { kind: "task", taskId: id }, conversationId: runtime.conversationId });
-          return { status: "waiting", on: [deliveryTaskId], policy: "allSettled", checkpoint: { phase: "done", deliveryTaskId } };
+          const deliveryTaskId = spokenText
+            ? await queueVoiceReply(tx, voiceReplyTask, id, delivery, spokenText, runtime.now())
+            : await queueResponseDelivery(tx, deliveryTask, delivery, { ownership: { kind: "task", taskId: id } });
+          return {
+            status: "waiting", on: [deliveryTaskId], policy: "allSettled",
+            checkpoint: { phase: "done", deliveryTaskId },
+          };
         }, context);
       },
       done: async ({ state }, runtime, context) => {
-        const [outcome] = await runtime.outcomes([state.checkpoint.deliveryTaskId as TaskId], context);
+        const [outcome] = await runtime.outcomes([state.checkpoint.deliveryTaskId], context);
         if (outcome?.status !== "completed") throw new Error("Telegram response delivery did not complete.");
         await runtime.commit(() => completed, context);
       },
