@@ -8,6 +8,11 @@ export type InlineKeyboardButton =
   | { text: string; copy_text: { text: string }; callback_data?: never; url?: never };
 export interface InlineKeyboardMarkup { inline_keyboard: InlineKeyboardButton[][] }
 
+export const hearMessageCallback = "hear-message";
+export const hearMessageOptions = {
+  reply_markup: { inline_keyboard: [[{ text: "Hear This Message", callback_data: hearMessageCallback }]] },
+} satisfies { reply_markup: InlineKeyboardMarkup };
+
 export function telegramIdentity(ctx: Context): TelegramMessageIdentity | undefined {
   const message = ctx.message;
   if (!message || ctx.from?.id === undefined || message.chat.type !== "private") return undefined;

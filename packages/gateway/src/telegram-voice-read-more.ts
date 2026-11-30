@@ -5,7 +5,7 @@ import type { ScheduledWorkTarget } from "../../shared/src/schedule-model.js";
 import type { GatewayWorkStore } from "./gateway-work-store.js";
 import { deliveryRetryDelay } from "./response-delivery.js";
 import { revokeSchedulesForDestination } from "./schedule-state.js";
-import { callbackIdentity } from "./telegram-base.js";
+import { callbackIdentity, hearMessageOptions } from "./telegram-base.js";
 import { telegramIdentityForTarget, telegramTarget } from "./telegram-destination.js";
 import { TELEGRAM_TEXT_LIMIT } from "./telegram-message-formatting.js";
 import { TelegramReceiptWriteFailed } from "./telegram-receipt.js";
@@ -58,7 +58,7 @@ export function createTelegramReadMoreTask(ui: TelegramUI) {
         }), context), (signal) => {
           if (part !== "reply") return api.sendMessage(chatId, notices[part], {}, signal);
           return text.length <= TELEGRAM_TEXT_LIMIT
-            ? api.sendMessage(chatId, text, {}, signal)
+            ? api.sendMessage(chatId, text, hearMessageOptions, signal)
             : api.sendDocument(chatId, new InputFile(Buffer.from(text), "reply.md"), {}, signal);
         }, () => Math.min(timeout, expiresAt - runtime.now()));
         if (result.kind === "unconfirmed" || result.kind === "rejected") {

@@ -10,6 +10,7 @@ export type ResponseDeliveryAddress = {
   scheduleId?: string;
   scheduleTaskId?: number;
   presentation?: ResponsePresentation;
+  replyToMessageId?: number;
 };
 export type ResponseDeliveryInput = ResponseDeliveryAddress & { response: AgentResponse };
 // Previously queued version-1 tasks still carry the payload inline.

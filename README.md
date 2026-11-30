@@ -41,10 +41,14 @@ If synthesis fails or Telegram rejects the voice format, the text reply is
 delivered instead, unless the chat is unreachable. If Telegram may already
 have received the upload, the bot reports that it could not confirm delivery
 rather than sending the reply again. Text input continues to receive text replies.
+Tap **Hear This Message** on a text reply to get a voice note threaded under
+that message. For replies split across several messages, each button reads its
+own part.
 If transcription fails, the user is asked to
 send the message as text instead. Temporary input audio is removed after
 transcription. STT initializes its model on startup; the TTS service starts on
-the first voice reply, so that reply may take longer while Mithi loads. Photos
+the first voice reply or **Hear This Message** request, so the first audio may
+take longer while Mithi loads. Photos
 are included in the model input; uploaded files are persisted inside the user's
 workspace and their paths are given to the agent. The `codex_generate_image`
 tool uses the shared OpenAI Codex subscription to generate or edit images in

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { defineDoc, defineTask, type TaskId, type Tx } from "@earendil-works/pi-durable";
+import { defineDoc, defineTask, type TaskId, type TaskOptions, type Tx } from "@earendil-works/pi-durable";
 import { InputFile } from "grammy";
 import type { ResponseAttachment } from "../../shared/src/agent-response.js";
 import {
@@ -19,7 +19,7 @@ const MAX_UPLOAD_ATTEMPTS = 3;
 const CAPTION_LIMIT = 1024;
 const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 
-type VoiceReplyAddress = Pick<ResponseDeliveryInput, "target" | "deliveryId" | "presentation">;
+type VoiceReplyAddress = Pick<ResponseDeliveryInput, "target" | "deliveryId" | "presentation" | "replyToMessageId">;
 type VoiceReplyInput = VoiceReplyAddress & { token: string; deadlineAt: number };
 type Handoff = "original" | "attachments" | "unconfirmed";
 type VoiceReplyCheckpoint =
@@ -40,14 +40,14 @@ const ReplyFiles = defineDoc<{ attachments: ResponseAttachment[] }>({
 });
 
 export async function queueVoiceReply(
-  tx: Tx, task: VoiceReplyTask, owner: TaskId,
-  { target, deliveryId, presentation, response }: ResponseDeliveryInput,
+  tx: Tx, task: VoiceReplyTask, options: TaskOptions,
+  { response, ...address }: VoiceReplyAddress & Pick<ResponseDeliveryInput, "response">,
   spoken: string, now: number,
 ) {
   const id = await tx.createTask(task, {
-    target, deliveryId, ...(presentation ? { presentation } : {}),
+    ...address,
     token: randomBytes(8).toString("hex"), deadlineAt: now + SYNTHESIS_TIMEOUT_MS,
-  }, { ownership: { kind: "task", taskId: owner } });
+  }, options);
   Object.assign(await tx.doc(ReplyText, id), { original: response.text, spoken });
   if (response.attachments.length) (await tx.doc(ReplyFiles, id)).attachments = response.attachments;
   return id;
@@ -115,7 +115,7 @@ export function createVoiceReplyTask(ui: TelegramUI, synthesizer: VoiceSynthesiz
         }
       },
       upload: async ({ input, state, id }, runtime, context) => {
-        const { target, token, deliveryId, deadlineAt, presentation } = input;
+        const { target, token, deliveryId, deadlineAt, presentation, replyToMessageId } = input;
         const identity = telegramIdentityForTarget(target);
         const fallback = (until?: number) => runtime.commit(async (tx) => {
           await discardVoiceContinuation(tx, token);
@@ -154,18 +154,25 @@ export function createVoiceReplyTask(ui: TelegramUI, synthesizer: VoiceSynthesiz
         }
         const text = await runtime.snapshot(ReplyText, id, context);
         if (!text) throw new Error("The voice reply text is missing.");
-        const { caption, continuation } = captionFor(text);
-        const markup = continuation
-          ? { reply_markup: { inline_keyboard: [[{ text: "Read More", callback_data: voiceReadMoreCallback(token) }]] } }
-          : {};
+        const { caption, continuation } = replyToMessageId === undefined
+          ? captionFor(text)
+          : { caption: "", continuation: false };
+        const options = replyToMessageId === undefined
+          ? {
+            caption,
+            ...(continuation
+              ? { reply_markup: { inline_keyboard: [[{ text: "Read More", callback_data: voiceReadMoreCallback(token) }]] } }
+              : {}),
+          }
+          : { reply_parameters: { message_id: replyToMessageId } };
         const result = await sendTelegramOnce(runtime, () => runtime.commit(async (tx) => {
           if (continuation) {
             await publishVoiceContinuation(tx, token, target.actorId, text.original, runtime.now(), runtime.conversationId);
           }
           return { status: "running", checkpoint: { phase: "upload-intent" } };
         }, context), (signal) => api.sendVoice(
-          identity.chatId, new InputFile(audio, "voice.ogg"), { caption, ...markup }, signal,
-        ));
+          identity.chatId, new InputFile(audio, "voice.ogg"), options, signal,
+        ), replyToMessageId === undefined ? undefined : () => deadlineAt - runtime.now());
         switch (result.kind) {
           case "sent":
           case "unconfirmed":
@@ -198,7 +205,7 @@ export function createVoiceReplyTask(ui: TelegramUI, synthesizer: VoiceSynthesiz
         await runtime.commit((tx) => settleVoiceUpload(tx, id, "unconfirmed"), context);
       },
       handoff: async ({ input, state, id }, runtime, context) => {
-        const { target, deliveryId, presentation } = input;
+        const { target, deliveryId, presentation, replyToMessageId } = input;
         const { reply } = state.checkpoint;
         const [text, files] = await Promise.all([
           reply === "original" ? runtime.snapshot(ReplyText, id, context) : undefined,
@@ -212,14 +219,15 @@ export function createVoiceReplyTask(ui: TelegramUI, synthesizer: VoiceSynthesiz
         }
         if (reply === "original" && !text) throw new Error("The voice reply text is missing.");
         const status = reply === "original" ? presentation : presentation && { statusMessageId: presentation.statusMessageId };
+        const fallback = reply === "unconfirmed" ? "Could not confirm delivery of the voice reply."
+          : replyToMessageId !== undefined ? "Could not send audio for this message. You can tap Hear This Message to try again."
+          : text?.original ?? "";
         await runtime.commit(async (tx) => {
           const deliveryTaskId = await queueResponseDelivery(tx, deliveryTask, {
             target, deliveryId,
-            response: {
-              text: text?.original ?? (reply === "unconfirmed" ? "Could not confirm delivery of the voice reply." : ""),
-              attachments,
-            },
+            response: { text: reply === "attachments" ? "" : fallback, attachments },
             ...(status ? { presentation: status } : {}),
+            ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
           }, { ownership: { kind: "task", taskId: id } });
           if (text) await tx.retireDoc(ReplyText, id);
           if (files) await tx.retireDoc(ReplyFiles, id);

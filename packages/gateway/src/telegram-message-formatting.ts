@@ -1,5 +1,6 @@
 import type { Context } from "grammy";
 import type { TelegramMessageIdentity } from "../../shared/src/scope.js";
+import { hearMessageOptions } from "./telegram-base.js";
 
 export const TELEGRAM_TEXT_LIMIT = 4096;
 
@@ -24,7 +25,7 @@ export function splitTelegramText(text: string): string[] {
 
 export async function sendRichMarkdownMessage(ctx: Context, identity: TelegramMessageIdentity, text: string): Promise<void> {
   for (const chunk of splitTelegramText(text)) {
-    try { await ctx.api.sendRichMessage(identity.chatId, { markdown: chunk }, {}); }
-    catch { await ctx.api.sendMessage(identity.chatId, chunk, {}); }
+    try { await ctx.api.sendRichMessage(identity.chatId, { markdown: chunk }, hearMessageOptions); }
+    catch { await ctx.api.sendMessage(identity.chatId, chunk, hearMessageOptions); }
   }
 }

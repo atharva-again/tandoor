@@ -83,9 +83,10 @@ export function createTelegramReplyTask(
           catch (error) { runtime.report(error); }
         }
         await runtime.commit(async (tx) => {
+          const options = { ownership: { kind: "task", taskId: id } } as const;
           const deliveryTaskId = spokenText
-            ? await queueVoiceReply(tx, voiceReplyTask, id, delivery, spokenText, runtime.now())
-            : await queueResponseDelivery(tx, deliveryTask, delivery, { ownership: { kind: "task", taskId: id } });
+            ? await queueVoiceReply(tx, voiceReplyTask, options, delivery, spokenText, runtime.now())
+            : await queueResponseDelivery(tx, deliveryTask, delivery, options);
           return {
             status: "waiting", on: [deliveryTaskId], policy: "allSettled",
             checkpoint: { phase: "done", deliveryTaskId },

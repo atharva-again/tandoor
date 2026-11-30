@@ -13,6 +13,7 @@ import { ScheduleService } from "./schedule-service.js";
 import { TELEGRAM_COMMANDS, TelegramCommands } from "./telegram-commands.js";
 import { TelegramDelivery } from "./telegram-delivery.js";
 import { TelegramGoogleAuth } from "./telegram-google-auth.js";
+import { registerHearMessage } from "./telegram-hear-message.js";
 import { TelegramMcpAuth } from "./telegram-mcp-auth.js";
 import { OAuthCallbackServer } from "./oauth-callback-server.js";
 import { TelegramLoginCoordinator } from "./telegram-login-coordinator.js";
@@ -99,6 +100,7 @@ export class TelegramGateway {
     })]);
     try {
       registerVoiceReadMore(ui, store, readMoreTask);
+      registerHearMessage(ui, store, voiceReplyTask);
       const schedules = new ScheduleService(store, scheduleTask, scheduleAdapter);
       const scheduling = new TelegramSchedulingIntegration({ service: schedules, prepareTarget: (target) => scheduleAdapter.prepare(target) });
       services.set("tandoor_scheduling", async (scope, request) => {

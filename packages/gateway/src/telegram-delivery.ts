@@ -2,7 +2,7 @@ import { InputFile } from "grammy";
 import type { AbortSignal as TelegramSignal } from "abort-controller";
 import type { AgentResponse } from "../../shared/src/agent-response.js";
 import { splitTelegramText } from "./telegram-message-formatting.js";
-import { safeTelegramFilename } from "./telegram-base.js";
+import { hearMessageOptions, safeTelegramFilename } from "./telegram-base.js";
 import type { DeliveryDisposition, DeliveryFailure, ResponseDeliveryAdapter, ResponseDeliveryAddress, ResponseDeliveryInput } from "./response-delivery.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
 import type { ScheduledWorkTarget } from "../../shared/src/schedule-model.js";
@@ -39,27 +39,32 @@ export class TelegramDelivery implements ResponseDeliveryAdapter {
     const chunks = this.chunks(input.response);
     if (index < chunks.length) {
       const text = chunks[index]!;
+      // An audio failure notice should not invite another audio request.
+      if (input.replyToMessageId !== undefined) {
+        await api.sendMessage(identity.chatId, text, { reply_parameters: { message_id: input.replyToMessageId } }, sendSignal);
+        return;
+      }
       if (index === 0 && input.presentation?.editMessageId !== undefined) {
         const messageId = input.presentation.editMessageId;
         try {
-          await api.editMessageText(identity.chatId, messageId, { markdown: text }, { reply_markup: { inline_keyboard: [] } }, sendSignal);
+          await api.editMessageText(identity.chatId, messageId, { markdown: text }, hearMessageOptions, sendSignal);
         } catch (error) {
           if (telegramBadRequest(error, messageNotModified)) return;
           if (telegramBadRequest(error, messageNotEditable)) {
-            await this.sendText(identity.chatId, text, options, sendSignal);
+            await this.sendText(identity.chatId, text, sendSignal);
             return;
           }
           if (!telegramBadRequest(error, formatRejected)) throw error;
           try {
-            await api.editMessageText(identity.chatId, messageId, text, { reply_markup: { inline_keyboard: [] } }, sendSignal);
+            await api.editMessageText(identity.chatId, messageId, text, hearMessageOptions, sendSignal);
           } catch (plainError) {
             if (telegramBadRequest(plainError, messageNotModified)) return;
             if (!telegramBadRequest(plainError, messageNotEditable)) throw plainError;
-            await api.sendMessage(identity.chatId, text, options, sendSignal);
+            await api.sendMessage(identity.chatId, text, hearMessageOptions, sendSignal);
           }
         }
       } else {
-        await this.sendText(identity.chatId, text, options, sendSignal);
+        await this.sendText(identity.chatId, text, sendSignal);
       }
       return;
     }
@@ -85,12 +90,12 @@ export class TelegramDelivery implements ResponseDeliveryAdapter {
     return failure.kind === "unconfirmed" ? { kind: "retry" } : failure;
   }
 
-  private async sendText(chatId: number, text: string, options: {}, signal: TelegramSignal): Promise<void> {
+  private async sendText(chatId: number, text: string, signal: TelegramSignal): Promise<void> {
     const { api } = this.ui.bot;
-    try { await api.sendRichMessage(chatId, { markdown: text }, options, signal); }
+    try { await api.sendRichMessage(chatId, { markdown: text }, hearMessageOptions, signal); }
     catch (error) {
       if (!telegramBadRequest(error, formatRejected)) throw error;
-      await api.sendMessage(chatId, text, options, signal);
+      await api.sendMessage(chatId, text, hearMessageOptions, signal);
     }
   }
 
