@@ -42,8 +42,8 @@ delivered instead, unless the chat is unreachable. If Telegram may already
 have received the upload, the bot reports that it could not confirm delivery
 rather than sending the reply again. Text input continues to receive text replies.
 Tap **Hear This Message** on a text reply to get a voice note threaded under
-that message. For replies split across several messages, each button reads its
-own part.
+that message. The button is removed once Telegram confirms the voice note was
+sent. For replies split across several messages, each button reads its own part.
 If transcription fails, the user is asked to
 send the message as text instead. Temporary input audio is removed after
 transcription. STT initializes its model on startup; the TTS service starts on

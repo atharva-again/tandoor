@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { defineDoc, defineTask, type TaskId, type TaskOptions, type Tx } from "@earendil-works/pi-durable";
 import { InputFile } from "grammy";
+import type { InlineKeyboardMarkup } from "grammy/types";
 import type { ResponseAttachment } from "../../shared/src/agent-response.js";
 import {
   deliveryRetryDelay, queueResponseDelivery, type ResponseDeliveryInput, type ResponseDeliveryTask,
@@ -8,7 +9,9 @@ import {
 import { revokeSchedulesForDestination } from "./schedule-state.js";
 import { discardTelegramStatus } from "./telegram-delivery.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
-import { sendTelegramOnce, withTelegramDeadline } from "./telegram-send-policy.js";
+import {
+  classifyTelegramSendFailure, messageNotModified, sendTelegramOnce, telegramBadRequest, withTelegramDeadline,
+} from "./telegram-send-policy.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import { discardVoiceContinuation, publishVoiceContinuation, voiceReadMoreCallback } from "./telegram-voice-continuation.js";
 import { isRetryableVoiceError, type VoiceJobOperation } from "./voice-job-client.js";
@@ -16,16 +19,20 @@ import type { VoiceSynthesizer } from "./voice-synthesizer.js";
 
 const SYNTHESIS_TIMEOUT_MS = 5 * 60_000;
 const MAX_UPLOAD_ATTEMPTS = 3;
+const MAX_BUTTON_REMOVAL_ATTEMPTS = 3;
 const CAPTION_LIMIT = 1024;
 const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 
-type VoiceReplyAddress = Pick<ResponseDeliveryInput, "target" | "deliveryId" | "presentation" | "replyToMessageId">;
+type VoiceReplyAddress = Pick<ResponseDeliveryInput, "target" | "deliveryId" | "presentation" | "replyToMessageId"> & {
+  sourceMarkupAfterAudio?: InlineKeyboardMarkup;
+};
 type VoiceReplyInput = VoiceReplyAddress & { token: string; deadlineAt: number };
 type Handoff = "original" | "attachments" | "unconfirmed";
 type VoiceReplyCheckpoint =
   | { phase: "synthesize"; operation: "start" | VoiceJobOperation }
   | { phase: "upload"; attempt: number }
   | { phase: "upload-intent" }
+  | { phase: "remove-hear-button"; attempt: number }
   | { phase: "handoff"; reply: Handoff }
   | { phase: "done"; deliveryTaskId: TaskId };
 
@@ -175,8 +182,17 @@ export function createVoiceReplyTask(ui: TelegramUI, synthesizer: VoiceSynthesiz
         ), replyToMessageId === undefined ? undefined : () => deadlineAt - runtime.now());
         switch (result.kind) {
           case "sent":
+            await runtime.commit(async (tx) => {
+              if (input.sourceMarkupAfterAudio && replyToMessageId !== undefined) {
+                await tx.retireDoc(ReplyText, id);
+                // Record the confirmed upload before editing the source, so retries never resend the audio.
+                return { status: "running", checkpoint: { phase: "remove-hear-button", attempt: 0 } };
+              }
+              return settleVoiceUpload(tx, id, "attachments");
+            }, context);
+            break;
           case "unconfirmed":
-            await runtime.commit((tx) => settleVoiceUpload(tx, id, result.kind === "sent" ? "attachments" : "unconfirmed"), context);
+            await runtime.commit((tx) => settleVoiceUpload(tx, id, "unconfirmed"), context);
             break;
           case "retry": {
             const { attempt } = state.checkpoint;
@@ -203,6 +219,32 @@ export function createVoiceReplyTask(ui: TelegramUI, synthesizer: VoiceSynthesiz
       },
       "upload-intent": async ({ id }, runtime, context) => {
         await runtime.commit((tx) => settleVoiceUpload(tx, id, "unconfirmed"), context);
+      },
+      "remove-hear-button": async ({ input, state }, runtime, context) => {
+        const { replyToMessageId, sourceMarkupAfterAudio, deadlineAt } = input;
+        const identity = telegramIdentityForTarget(input.target);
+        if (replyToMessageId !== undefined && sourceMarkupAfterAudio && ui.isAllowed(identity)) {
+          try {
+            await withTelegramDeadline((signal) => api.editMessageReplyMarkup(
+              identity.chatId, replyToMessageId, { reply_markup: sourceMarkupAfterAudio }, signal,
+            ), runtime.signal);
+          } catch (error) {
+            runtime.signal.throwIfAborted();
+            if (!telegramBadRequest(error, messageNotModified)) {
+              runtime.report(error);
+              const failure = classifyTelegramSendFailure(error);
+              const { attempt } = state.checkpoint;
+              if ((failure.kind === "retry" || failure.kind === "unconfirmed") && attempt + 1 < MAX_BUTTON_REMOVAL_ATTEMPTS) {
+                const retryAt = runtime.now() + deliveryRetryDelay(attempt, failure.kind === "retry" ? failure.minimumDelayMs : undefined);
+                if (retryAt < deadlineAt + 60_000) {
+                  await runtime.sleepUntil(retryAt, { phase: "remove-hear-button", attempt: attempt + 1 }, context);
+                  return;
+                }
+              }
+            }
+          }
+        }
+        await runtime.commit(() => ({ status: "running", checkpoint: handoff("attachments") }), context);
       },
       handoff: async ({ input, state, id }, runtime, context) => {
         const { target, deliveryId, presentation, replyToMessageId } = input;

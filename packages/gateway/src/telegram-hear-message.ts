@@ -70,6 +70,9 @@ export function registerHearMessage(ui: TelegramUI, store: GatewayWorkStore, tas
       message && "from" in message && message.from?.id === ui.bot.botInfo.id &&
       message.reply_markup?.inline_keyboard.some((row) =>
         row.some((button) => "callback_data" in button && button.callback_data === hearMessageCallback))) {
+      const remainingKeyboard = message.reply_markup.inline_keyboard.map((row) =>
+        row.filter((button) => !("callback_data" in button && button.callback_data === hearMessageCallback)),
+      ).filter((row) => row.length > 0);
       const spoken = (message.rich_message ? blockText(message.rich_message.blocks) : message.text ?? "").trim();
       if (!spoken) {
         notice = "This message has no text to read aloud.";
@@ -97,6 +100,7 @@ export function registerHearMessage(ui: TelegramUI, store: GatewayWorkStore, tas
               target: telegramTarget(identity, ""),
               deliveryId: `telegram:hear:${identity.chatId}:${messageId}:${callbackId}`,
               replyToMessageId: messageId,
+              sourceMarkupAfterAudio: { inline_keyboard: remainingKeyboard },
               response: { text: "", attachments: [] },
             }, spoken, now);
             messages[messageId] = { callbackId, taskId, expiresAt: now + REQUEST_RETENTION_MS };
