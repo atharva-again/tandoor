@@ -8,6 +8,11 @@ export type InlineKeyboardButton =
   | { text: string; copy_text: { text: string }; callback_data?: never; url?: never };
 export interface InlineKeyboardMarkup { inline_keyboard: InlineKeyboardButton[][] }
 
+export const hearMessageCallback = "hear-message";
+export const hearMessageOptions = {
+  reply_markup: { inline_keyboard: [[{ text: "Hear This Message", callback_data: hearMessageCallback }]] },
+} satisfies { reply_markup: InlineKeyboardMarkup };
+
 export function telegramIdentity(ctx: Context): TelegramMessageIdentity | undefined {
   const message = ctx.message;
   if (!message || ctx.from?.id === undefined || message.chat.type !== "private") return undefined;
@@ -66,6 +71,12 @@ async function downloadAttachment(
 export async function telegramAttachments(ctx: Context, token: string): Promise<TelegramAttachment[]> {
   const message = ctx.message;
   if (!message) return [];
+  if ("voice" in message && message.voice) {
+    const voice = message.voice;
+    return [await downloadAttachment(
+      ctx, token, voice.file_id, `voice-${message.message_id}.oga`, voice.mime_type || "audio/ogg", voice.file_size,
+    )];
+  }
   if ("photo" in message && message.photo?.length) {
     const photo = message.photo.reduce((largest, current) => current.width * current.height > largest.width * largest.height ? current : largest);
     return [await downloadAttachment(ctx, token, photo.file_id, `photo-${message.message_id}.jpg`, "image/jpeg", photo.file_size)];

@@ -87,3 +87,8 @@ export async function revokeSchedules(tx: Tx, bookKey: string, matches: (input: 
   }
   return tasks;
 }
+
+export function revokeSchedulesForDestination(tx: Tx, target: ScheduledWorkTarget): Promise<TaskId[]> {
+  const key = scheduleBookKey(target);
+  return revokeSchedules(tx, key, (input) => scheduleBookKey(input.target) === key);
+}

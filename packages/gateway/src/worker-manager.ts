@@ -1,15 +1,15 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
 import { chmod, mkdir, readFile, readdir, writeFile, rename } from "node:fs/promises";
 import { homedir } from "node:os";
-import { promisify } from "node:util";
 import { basename, join } from "node:path";
 import { FIXED_THINKING_LEVEL, type TandoorConfig } from "../../shared/src/config.js";
 import { createWorkerClient, WORKER_PROTOCOL_VERSION, type HealthResponse, type WorkerClient } from "../../shared/src/grpc.js";
 import { scopeSlug, type WorkerScope } from "../../shared/src/scope.js";
 import { unary } from "./worker-client.js";
+import { Podman } from "./podman.js";
+import { PodmanVoiceService, type VoiceServiceKind } from "./podman-voice-service.js";
+import type { VoiceEndpointLease } from "./voice-service-connection.js";
 
-const execFileAsync = promisify(execFile);
 const WORKER_STARTUP_TIMEOUT_MS = 30_000;
 
 interface ScopeRecord {
@@ -23,14 +23,22 @@ export class PodmanWorkerManager {
   private readonly clients = new Map<string, WorkerClient>();
   private readonly starting = new Map<string, Promise<WorkerClient>>();
   private readonly preparedSecrets = new Map<string, Promise<void>>();
+  private readonly records = new Map<string, Promise<ScopeRecord>>();
   private readonly metadataDir: string;
   private readonly scopesDir: string;
+  private readonly podman: Podman;
+  private readonly voiceServices: Record<VoiceServiceKind, PodmanVoiceService>;
   private sharedAuthSeed?: Promise<void>;
   private closed = false;
 
   constructor(private readonly config: TandoorConfig) {
     this.metadataDir = join(config.dataDir, "gateway", "scopes");
     this.scopesDir = join(config.dataDir, "scopes");
+    this.podman = new Podman(config.podman);
+    this.voiceServices = {
+      stt: new PodmanVoiceService(this.podman, config, "stt"),
+      tts: new PodmanVoiceService(this.podman, config, "tts"),
+    };
   }
 
   async startKnownWorkers(onWorker: (scope: WorkerScope, worker: WorkerClient) => void): Promise<void> {
@@ -73,16 +81,33 @@ export class PodmanWorkerManager {
     }
   }
 
+  startVoiceServices(): void {
+    // Revoke stale voice identities even if no new jobs arrive. STT can warm up in the background.
+    for (const [kind, service] of Object.entries(this.voiceServices)) {
+      const preparation = service.prepareIdentities().then(async () => {
+        if (kind === "stt" && this.config.allowedUserIds.size) await service.start();
+      });
+      void preparation.catch((error: unknown) => {
+        if (!this.closed) console.warn(`Could not prepare the ${kind} service:`, error);
+      });
+    }
+  }
+
+  async getVoiceConnection(kind: VoiceServiceKind, scope: WorkerScope): Promise<VoiceEndpointLease> {
+    if (this.closed || !this.config.allowedUserIds.has(scope.id)) throw new Error("The voice service is not available to this worker.");
+    const { authToken } = await this.ensureRecord(scope, scopeSlug(scope));
+    return this.voiceServices[kind].connect(scope, authToken);
+  }
+
   closeClients(): void {
     this.closed = true;
+    for (const service of Object.values(this.voiceServices)) service.close();
     for (const client of this.clients.values()) client.close();
     this.clients.clear();
   }
 
   private async startWorker(scope: WorkerScope, slug: string): Promise<WorkerClient> {
-    await mkdir(this.metadataDir, { recursive: true, mode: 0o700 });
-    const metadataPath = join(this.metadataDir, `${slug}.json`);
-    const existingRecord = await this.readRecord(metadataPath);
+    const record = await this.ensureRecord(scope, slug);
     const webOAuthClientHash = this.config.googleOAuthWebClientFile
       ? createHash("sha256")
           .update(await readFile(this.config.googleOAuthWebClientFile))
@@ -91,18 +116,6 @@ export class PodmanWorkerManager {
     const webOAuthSecretName = webOAuthClientHash
       ? `tandoor-google-web-oauth-${webOAuthClientHash.slice(0, 20)}`
       : undefined;
-    const record = existingRecord ?? {
-      scope,
-      authToken: randomBytes(32).toString("hex"),
-      gogKeyringPassword: randomBytes(32).toString("hex"),
-      credentialGeneration: randomUUID(),
-    };
-    record.gogKeyringPassword ||= randomBytes(32).toString("hex");
-    record.credentialGeneration ||= randomUUID();
-
-    // Persist the worker identity before creating or updating anything outside
-    // the gateway. Retries must reuse these credentials if startup is interrupted.
-    await this.writeRecord(metadataPath, record);
     const workerConfigHash = createHash("sha256")
       .update(
         JSON.stringify([
@@ -137,17 +150,17 @@ export class PodmanWorkerManager {
     );
 
     const containerName = `${this.config.workerContainerPrefix}-${slug}`;
-    const exists = await this.containerExists(containerName);
-    const running = exists && (await this.containerRunning(containerName));
+    const exists = await this.podman.exists(containerName);
+    const running = exists && (await this.podman.running(containerName));
     const containerIsCurrent = running &&
-      await this.containerMatchesConfiguration(containerName, workerConfigHash);
+      await this.podman.matches(containerName, this.config.workerImage, workerConfigHash);
     if (!containerIsCurrent) {
       if (webOAuthSecretName && this.config.googleOAuthWebClientFile) {
         await this.ensurePodmanSecret(webOAuthSecretName, this.config.googleOAuthWebClientFile);
       }
       if (exists) {
-        await this.podman(["rm", "--force", containerName]);
-        if (await this.containerExists(containerName)) {
+        await this.podman.run(["rm", "--force", containerName]);
+        if (await this.podman.exists(containerName)) {
           throw new Error(`Podman did not remove the outdated worker ${containerName}.`);
         }
       }
@@ -186,6 +199,7 @@ export class PodmanWorkerManager {
         "--pids-limit=256",
         "--memory=2g",
         "--cpus=2",
+        "--cpu-shares=512",
         "--env-file",
         secretsPath,
         "--env",
@@ -223,10 +237,10 @@ export class PodmanWorkerManager {
         "TANDOOR_WORKER_PORT=50051",
         this.config.workerImage,
       ];
-      await this.podman(runArgs);
+      await this.podman.run(runArgs);
     }
 
-    const hostPort = await this.getHostPort(containerName);
+    const hostPort = await this.podman.hostPort(containerName, "50051/tcp");
     const client = createWorkerClient(`127.0.0.1:${hostPort}`, record.authToken);
     await this.waitUntilReady(client);
     return client;
@@ -325,9 +339,9 @@ export class PodmanWorkerManager {
 
     const preparation = (async () => {
       try {
-        await this.podman(["secret", "inspect", name]);
+        await this.podman.run(["secret", "inspect", name]);
       } catch {
-        await this.podman(["secret", "create", name, sourceFile]);
+        await this.podman.run(["secret", "create", name, sourceFile]);
       }
     })();
     this.preparedSecrets.set(name, preparation);
@@ -337,6 +351,33 @@ export class PodmanWorkerManager {
       this.preparedSecrets.delete(name);
       throw error;
     }
+  }
+
+  private ensureRecord(scope: WorkerScope, slug: string): Promise<ScopeRecord> {
+    const existing = this.records.get(slug);
+    if (existing) return existing;
+    const preparation = this.prepareRecord(scope, slug).catch((error: unknown) => {
+      this.records.delete(slug);
+      throw error;
+    });
+    this.records.set(slug, preparation);
+    return preparation;
+  }
+
+  private async prepareRecord(scope: WorkerScope, slug: string): Promise<ScopeRecord> {
+    await mkdir(this.metadataDir, { recursive: true, mode: 0o700 });
+    const path = join(this.metadataDir, `${slug}.json`);
+    const record = await this.readRecord(path) ?? {
+      scope,
+      authToken: randomBytes(32).toString("hex"),
+      gogKeyringPassword: randomBytes(32).toString("hex"),
+      credentialGeneration: randomUUID(),
+    };
+    record.gogKeyringPassword ||= randomBytes(32).toString("hex");
+    record.credentialGeneration ||= randomUUID();
+    // Both worker and voice startup must reuse the same persisted identity.
+    await this.writeRecord(path, record);
+    return record;
   }
 
   private async readRecord(path: string): Promise<ScopeRecord | undefined> {
@@ -353,8 +394,8 @@ export class PodmanWorkerManager {
       ) {
         // Remove the obsolete container, but leave its persistent data untouched.
         const containerName = `tandoor-${basename(path, ".json")}`;
-        if (await this.containerExists(containerName)) {
-          await this.podman(["rm", "--force", containerName]);
+        if (await this.podman.exists(containerName)) {
+          await this.podman.run(["rm", "--force", containerName]);
         }
         return undefined;
       }
@@ -400,46 +441,6 @@ export class PodmanWorkerManager {
     await rename(temporary, path);
   }
 
-  private async containerExists(name: string): Promise<boolean> {
-    try {
-      await this.podman(["container", "exists", name]);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private async containerRunning(name: string): Promise<boolean> {
-    try {
-      const result = await this.podman(["inspect", "--format", "{{.State.Running}}", name]);
-      return result.trim() === "true";
-    } catch {
-      return false;
-    }
-  }
-
-  private async containerMatchesConfiguration(name: string, configHash: string): Promise<boolean> {
-    const [containerImage, configuredImage, containerConfigHash] = await Promise.all([
-      this.podman(["inspect", "--format", "{{.Image}}", name]),
-      this.podman(["image", "inspect", "--format", "{{.Id}}", this.config.workerImage]),
-      this.podman([
-        "inspect",
-        "--format",
-        '{{ index .Config.Labels "io.tandoor.config-hash" }}',
-        name,
-      ]),
-    ]);
-    return containerImage.trim() === configuredImage.trim() &&
-      containerConfigHash.trim() === configHash;
-  }
-
-  private async getHostPort(name: string): Promise<number> {
-    const result = await this.podman(["port", name, "50051/tcp"]);
-    const match = result.match(/127\.0\.0\.1:(\d+)/);
-    if (!match) throw new Error(`Podman did not publish ${name} on host loopback.`);
-    return Number(match[1]);
-  }
-
   private async waitUntilReady(client: WorkerClient): Promise<void> {
     let lastError: unknown;
     const deadline = Date.now() + WORKER_STARTUP_TIMEOUT_MS;
@@ -464,14 +465,5 @@ export class PodmanWorkerManager {
     }
     client.close();
     throw new Error(`Worker did not become ready: ${String(lastError ?? "health check timed out")}`);
-  }
-
-  private async podman(args: string[]): Promise<string> {
-    const result = await execFileAsync(this.config.podman, args, {
-      encoding: "utf8",
-      timeout: 120_000,
-      maxBuffer: 2 * 1024 * 1024,
-    });
-    return result.stdout;
   }
 }

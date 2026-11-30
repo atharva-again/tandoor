@@ -6,8 +6,7 @@ import type { TelegramUI } from "./telegram-ui.js";
 import type { TelegramGoogleAuth } from "./telegram-google-auth.js";
 import type { TelegramCommands } from "./telegram-commands.js";
 import type { TelegramInbox } from "./telegram-inbox.js";
-
-export class TelegramReceiptWriteFailed extends Error {}
+import { TelegramReceiptWriteFailed } from "./telegram-receipt.js";
 
 /** Decode transport input, route commands, then await durable admission. No execution queue lives here. */
 export class TelegramMessageHandler {
@@ -26,6 +25,7 @@ export class TelegramMessageHandler {
     if ("forum_topic_created" in ctx.message) return;
     if (await google.handleGoogleLoginReply(ctx, identity)) return;
     const rawText = messageText(ctx);
+    const voiceNote = "voice" in ctx.message && Boolean(ctx.message.voice);
     let attachments: TelegramAttachment[] = [];
     let notice = "";
     try { attachments = await telegramAttachments(ctx, this.options.token); }
@@ -41,7 +41,7 @@ export class TelegramMessageHandler {
         attachments, senderId: String(identity.senderId), senderName: senderName(ctx),
         chatId: String(identity.chatId),
         timestampMs: ctx.message.date * 1000,
-      }, identity);
+      }, identity, voiceNote);
     } catch (error) {
       // The poller must not acknowledge an update whose local receipt was not confirmed.
       throw new TelegramReceiptWriteFailed("Could not durably accept the Telegram message.", { cause: error });

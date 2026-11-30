@@ -1,0 +1,30 @@
+[project]
+name = "tandoor-mithi-runtime"
+version = "0.1.0"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "huggingface-hub>=0.34",
+  "misaki[en]>=0.9.4",
+  "espeakng-loader>=0.2.4",
+  "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+  "phonemizer-fork>=3.3.2",
+  "numpy>=1.26",
+  "num2words>=0.5",
+  "safetensors>=0.4",
+  "sentencepiece>=0.2",
+  "soundfile>=0.12",
+  "spacy>=3.8",
+  "torch>=2.4",
+  "transformers>=5.0",
+]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
