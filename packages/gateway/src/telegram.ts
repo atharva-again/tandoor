@@ -10,6 +10,7 @@ import { ContextWebService } from "./context-web.js";
 import { GatewayWorkStore } from "./gateway-work-store.js";
 import { createResponseDeliveryTask } from "./response-delivery.js";
 import { ScheduleService } from "./schedule-service.js";
+import { hearMessageOptions } from "./telegram-base.js";
 import { TELEGRAM_COMMANDS, TelegramCommands } from "./telegram-commands.js";
 import { TelegramDelivery } from "./telegram-delivery.js";
 import { TelegramGoogleAuth } from "./telegram-google-auth.js";
@@ -73,11 +74,16 @@ export class TelegramGateway {
         getServerName: (state) => mcpAuth.serverNameForState(state),
       },
     });
-    const delivery = new TelegramDelivery(ui);
+    const synthesizer = config.sarvamTtsKeyFile
+      ? createVoiceSynthesizer((scope) => workers.getVoiceConnection("tts", scope))
+      : undefined;
+    const playback = synthesizer ? hearMessageOptions : undefined;
+    const delivery = new TelegramDelivery(ui, playback);
     const deliveryTask = createResponseDeliveryTask(new Map([["telegram", delivery]]), await legacyDeliveryIds(config.dataDir));
-    const synthesizer = createVoiceSynthesizer((scope) => workers.getVoiceConnection("tts", scope));
-    const readMoreTask = createTelegramReadMoreTask(ui);
+    const readMoreTask = createTelegramReadMoreTask(ui, playback);
+    // Always register the task definition so existing checkpoints can finish.
     const voiceReplyTask = createVoiceReplyTask(ui, synthesizer, deliveryTask);
+    const newVoiceReplies = synthesizer ? voiceReplyTask : undefined;
     const scheduleAdapter = new TelegramScheduledWorkAdapter({
       connectWorker,
       isAllowed: (identity) => ui.isAllowed(identity),
@@ -89,7 +95,7 @@ export class TelegramGateway {
     const scheduleTask = createScheduledWorkTask(scheduleAdapter, deliveryTask);
     const web = new ContextWebService(config.contextDevApiKey);
     services.set("context_web", (_scope, request, signal) => web.execute(request.integrationId, request.operation, request.payloadJson, signal));
-    const replyTask = createTelegramReplyTask(ui, connectWorker, deliveryTask, voiceReplyTask);
+    const replyTask = createTelegramReplyTask(ui, connectWorker, deliveryTask, newVoiceReplies);
     const transcriptionTask = createTelegramTranscriptionTask(
       ui, createVoiceTranscriber((scope) => workers.getVoiceConnection("stt", scope)),
     );
@@ -100,7 +106,7 @@ export class TelegramGateway {
     })]);
     try {
       registerVoiceReadMore(ui, store, readMoreTask);
-      registerHearMessage(ui, store, voiceReplyTask);
+      registerHearMessage(ui, store, newVoiceReplies);
       const schedules = new ScheduleService(store, scheduleTask, scheduleAdapter);
       const scheduling = new TelegramSchedulingIntegration({ service: schedules, prepareTarget: (target) => scheduleAdapter.prepare(target) });
       services.set("tandoor_scheduling", async (scope, request) => {
@@ -111,6 +117,7 @@ export class TelegramGateway {
       const commands = new TelegramCommands({
         ui, connectWorker, google, scheduling, mcpAuth,
         googleLoginEnabled: Boolean(config.googleOAuthWebClientFile),
+        ...(playback ? { playback } : {}),
       });
       const messages = new TelegramMessageHandler({
         ui, token: config.telegramBotToken, google, commands, inbox,
@@ -124,6 +131,7 @@ export class TelegramGateway {
   }
 
   async start(): Promise<void> {
+    await this.workers.startVoiceServices();
     await this.ui.bot.init();
     await this.oauthCallback.start();
     this.ui.bot.on("message", (ctx) => this.messages.handleMessageUpdate(ctx));
@@ -140,7 +148,6 @@ export class TelegramGateway {
     this.pollingController = controller;
     const polling = this.pollUpdates(controller);
     this.polling = polling;
-    this.workers.startVoiceServices();
     void this.workers.startKnownWorkers((scope, worker) => this.bridge.watchWorker(scope, worker)).catch((error: unknown) =>
       console.warn("Could not enumerate existing workers:", error));
     try {

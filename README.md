@@ -33,8 +33,8 @@ and worker.
 
 Tandoor routes Telegram text, photos, documents, and voice notes through the
 gateway. The gateway sends voice notes to a local Shruti service, then admits
-the transcript as ordinary text to the worker. Voice-note replies are spoken
-with the local Mithi v2 Flash model using its Ahana voice. Replies too long for
+the transcript as ordinary text to the worker. With hosted TTS enabled,
+voice-note replies use Sarvam Bulbul v4 Flash with Simran. Replies too long for
 the caption show a short preview, and **Read More** sends the complete original
 reply as text or, if it exceeds Telegram's message limit, as a Markdown file.
 If synthesis fails or Telegram rejects the voice format, the text reply is
@@ -48,7 +48,7 @@ If transcription fails, the user is asked to
 send the message as text instead. Temporary input audio is removed after
 transcription. STT initializes its model on startup; the TTS service starts on
 the first voice reply or **Hear This Message** request, so the first audio may
-take longer while Mithi loads. Photos
+take longer while the service starts. Photos
 are included in the model input; uploaded files are persisted inside the user's
 workspace and their paths are given to the agent. The `codex_generate_image`
 tool uses the shared OpenAI Codex subscription to generate or edit images in
@@ -267,7 +267,7 @@ Build the worker, STT, and TTS images, then start the gateway:
 ```sh
 podman build -t localhost/tandoor-worker:dev -f Containerfile .
 podman build -t localhost/tandoor-stt:dev -f Containerfile.stt .
-podman build -t localhost/tandoor-tts:dev -f Containerfile.tts .
+podman build -t localhost/tandoor-tts-sarvam:dev -f Containerfile.tts .
 pnpm run dev
 ```
 
@@ -287,10 +287,11 @@ skips retries. The existing
 OpenAI Codex OAuth credential is seeded into the shared credential store on
 first worker startup. `/start` greets the user in the private chat.
 
-Voice replies are synthesized as durable, authenticated Mithi jobs. The TTS
+Voice replies are synthesized as durable, authenticated TTS jobs. The TTS
 service queues one inference at a time, persists completed audio for gateway
 retries, and removes old jobs after seven days. The gateway retries transient
-failures when retrieving completed audio before falling back to text. The
+failures when retrieving completed audio, but failed or interrupted Sarvam
+synthesis falls back to text rather than replaying metered requests. The
 **Read More** button retains the reply text, not attachments, for seven days.
 Callback deduplication expires with the button. Pending **Read More** attempts
 stop at expiry. Neither the reply nor its failure notice is retried when
@@ -302,9 +303,38 @@ fails, the service marks queued jobs as failed and clears their inputs.
 Both services can return completed results while the model reloads. Neither
 voice container is required to start text workers.
 
+### Configure Hosted Voice Replies
+
+Voice replies fall back to text when no Sarvam API key file is configured.
+To stop hosted TTS, unset `TANDOOR_SARVAM_API_KEY_FILE` and restart the gateway.
+The gateway removes the TTS container before it starts accepting messages.
+New messages don't offer playback, and existing playback buttons report that
+audio is unavailable.
+Before configuring hosted TTS, tell users that reply text selected for audio
+is sent to Sarvam, including any connected-account information it contains.
+Incoming voice notes are still transcribed locally.
+
+Set `TANDOOR_SARVAM_API_KEY_FILE=/absolute/path/to/key` in the gateway environment
+and restart the gateway. The file should contain only the API key and be
+readable only by the gateway user. Podman mounts the key as a secret into the
+TTS container; agent workers never receive it. To rotate the key, replace the
+file and restart the gateway. When the new TTS container starts, the gateway
+removes superseded secrets for that container.
+
+Sarvam uses `bulbul:v4-flash` with `simran_enhi_companion` for Hindi, English,
+and code-mixed speech. Long text is split into requests within Sarvam's
+2,500-character limit and joined into one Telegram voice note. No new chunk
+requests start after the voice reply deadline.
+
+On upgrade, pending replies from the previous offline service fall back to text
+rather than being sent to Sarvam. The gateway deletes the offline job database,
+including old text and audio, when it removes the offline container at startup
+or replaces it on first use. This does not delete the hosted TTS or
+transcription databases. You can also remove the old offline image.
+
 Rebuild the worker image after changes to worker code or the gRPC protocol.
 Rebuild the STT image after changes to its Shruti adapter, and the TTS image
-after changes to its Mithi adapter or pinned model. Rebuild both images after
+after changes to its Sarvam adapter. Rebuild both images after
 changes to the shared voice-job runtime. The gateway checks for rebuilt images
 every 30 seconds while a voice service is connected and on startup or
 reconnection. Job requests reuse the HTTP endpoint between checks. If the

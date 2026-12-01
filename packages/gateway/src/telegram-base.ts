@@ -9,9 +9,11 @@ export type InlineKeyboardButton =
 export interface InlineKeyboardMarkup { inline_keyboard: InlineKeyboardButton[][] }
 
 export const hearMessageCallback = "hear-message";
+export const audioPlaybackUnavailable = "Audio playback is not configured on this server.";
 export const hearMessageOptions = {
   reply_markup: { inline_keyboard: [[{ text: "Hear This Message", callback_data: hearMessageCallback }]] },
 } satisfies { reply_markup: InlineKeyboardMarkup };
+export type HearMessageOptions = typeof hearMessageOptions;
 
 export function telegramIdentity(ctx: Context): TelegramMessageIdentity | undefined {
   const message = ctx.message;

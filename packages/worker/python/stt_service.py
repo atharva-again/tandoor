@@ -9,13 +9,13 @@ from pathlib import Path
 from typing import Callable
 
 from voice_http import HttpConfig, serve
-from voice_jobs import InvalidJobInput, JobConfig
+from voice_jobs import InvalidJobInput, JobConfig, Submission
 
 MODEL_PATH = os.environ.get("SHRUTI_MODEL_PATH", "/opt/models/shruti.cact")
 MODEL_SHA256 = "b189e954aaed4a9fd41acbad3ac05e486381e96325b22a4c695b9ea5153d7065"
 
 
-def load_inference() -> Callable[[bytes], str]:
+def load_inference() -> Callable[[Submission], str]:
     from cactus import Whistle
 
     with open(MODEL_PATH, "rb") as model_file:
@@ -23,12 +23,12 @@ def load_inference() -> Callable[[bytes], str]:
             raise RuntimeError("Pinned Shruti model checksum did not match.")
     model = Whistle(MODEL_PATH)
 
-    def transcribe(audio: bytes) -> str:
+    def transcribe(job: Submission) -> str:
         try:
             with tempfile.TemporaryDirectory(prefix="tandoor-stt-") as directory:
                 source = Path(directory) / "voice.oga"
                 wav = Path(directory) / "voice.wav"
-                source.write_bytes(audio)
+                source.write_bytes(job.payload)
                 subprocess.run(
                     ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", source,
                      "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav],

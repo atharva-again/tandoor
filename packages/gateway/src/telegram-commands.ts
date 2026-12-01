@@ -2,6 +2,7 @@ import type { Context } from "grammy";
 import type { ConversationAction } from "../../shared/src/grpc.js";
 import { conversationKey, workerScope, type TelegramMessageIdentity } from "../../shared/src/scope.js";
 import { sendRichMarkdownMessage } from "./telegram-message-formatting.js";
+import type { HearMessageOptions } from "./telegram-base.js";
 import { unary, type ConnectWorker } from "./worker-client.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import type { TelegramGoogleAuth } from "./telegram-google-auth.js";
@@ -32,6 +33,7 @@ export class TelegramCommands {
     scheduling: TelegramSchedulingIntegration;
     mcpAuth: TelegramMcpAuth;
     googleLoginEnabled: boolean;
+    playback?: HearMessageOptions;
   }) {}
 
   async handle(
@@ -104,7 +106,7 @@ export class TelegramCommands {
     try {
       if (action) {
         const result = await control(action);
-        if (result.accepted && action === "session") await sendRichMarkdownMessage(ctx, identity, result.message);
+        if (result.accepted && action === "session") await sendRichMarkdownMessage(ctx, identity, result.message, this.options.playback);
         else await reply(result.accepted ? result.message : `Tandoor: ${result.message}`);
       } else {
         await handlers[name]!();

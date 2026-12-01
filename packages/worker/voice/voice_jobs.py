@@ -13,13 +13,15 @@ from typing import Callable, Iterator
 RETENTION_BATCH = 64
 MAINTENANCE_INTERVAL = 60
 InferenceResult = str | bytes
-Inference = Callable[[bytes], InferenceResult]
 
 
 @dataclass(frozen=True)
 class Submission:
     payload: bytes
     expires_at: float  # Zero means the client supplied no deadline.
+
+
+Inference = Callable[[Submission], InferenceResult]
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,7 @@ class JobConfig:
     max_pending: int
     execution_timeout: int
     retention_days: int
+    replay_inference: bool = True
 
 
 class InvalidJobInput(ValueError):
@@ -105,9 +108,17 @@ class JobStore:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS jobs_expiry ON jobs(expires_at) WHERE state='queued' AND expires_at>0"
             )
-            connection.execute(
-                "UPDATE jobs SET state='queued', run_until=NULL, updated_at=? WHERE state='running'", (time.time(),),
-            )
+            if self.config.replay_inference:
+                connection.execute(
+                    "UPDATE jobs SET state='queued', run_until=NULL, updated_at=? WHERE state='running'", (time.time(),),
+                )
+            else:
+                # The provider may already have processed and billed a request.
+                connection.execute(
+                    "UPDATE jobs SET state='failed', audio=NULL, error=?, error_kind='interrupted', "
+                    "run_until=NULL, updated_at=? WHERE state='running' OR error_kind='unavailable'",
+                    ("Voice synthesis was interrupted and will not be retried.", time.time()),
+                )
 
     def enqueue(self, job_id: str, worker: str, submission: Submission, *, model_failed: bool) -> bool:
         payload, expires_at = submission.payload, submission.expires_at
@@ -181,25 +192,25 @@ class JobStore:
             ).fetchone()
             return row[0] if row is not None and isinstance(row[0], (str, bytes)) else None
 
-    def claim(self) -> tuple[str, bytes] | None:
+    def claim(self) -> tuple[str, Submission] | None:
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             now = time.time()
             job = connection.execute(
-                "SELECT job_id, audio FROM jobs "
+                "SELECT job_id, audio, expires_at FROM jobs "
                 "WHERE state='queued' AND (expires_at=0 OR expires_at>?) ORDER BY created_at, job_id LIMIT 1",
                 (now,),
             ).fetchone()
             if job is None:
                 return None
-            job_id, payload = job
+            job_id, payload, expires_at = job
             # Client expiry controls admission and result retention, not process lifetime.
             run_until = now + self.config.execution_timeout
             connection.execute(
                 "UPDATE jobs SET state='running', run_until=?, updated_at=? WHERE job_id=?",
                 (run_until, now, job_id),
             )
-            return job_id, payload
+            return job_id, Submission(payload, expires_at)
 
     def finish(self, job_id: str, output: InferenceResult | None, error: str | None, error_kind: str | None) -> None:
         with self.connect() as connection:
@@ -314,9 +325,9 @@ class Scheduler:
                         if job is not None:
                             break
                     self.condition.wait()
-            job_id, payload = job
+            job_id, submission = job
             try:
-                output = infer(payload)
+                output = infer(submission)
                 if not isinstance(output, (str, bytes)):
                     raise InvalidJobOutput("Voice inference must return text or bytes.")
             except Exception as error:
@@ -325,7 +336,7 @@ class Scheduler:
                 elif isinstance(error, InvalidJobOutput):
                     error_kind = "invalid_output"
                 else:
-                    error_kind = "unavailable"
+                    error_kind = "unavailable" if self.config.replay_inference else "inference_failed"
                 detail = str(error)[:500] or f"{self.config.model} could not complete inference."
                 self.jobs.finish(job_id, None, detail, error_kind)
             else:
