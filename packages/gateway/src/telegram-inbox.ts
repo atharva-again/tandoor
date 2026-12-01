@@ -35,7 +35,7 @@ type TranscriptionInput = Pick<AdmissionInput, "target" | "reference"> & { deadl
 function transcribedMessage(message: StoredMessage, transcript: string): ReadyMessage {
   return {
     kind: "ready",
-    replyMode: "voice",
+    replyMode: "text",
     message: { ...message, text: [message.text.trim(), transcript].filter(Boolean).join("\n\n"), attachments: [] },
   };
 }

@@ -33,8 +33,9 @@ and worker.
 
 Tandoor routes Telegram text, photos, documents, and voice notes through the
 gateway. The gateway sends voice notes to a local Shruti service, then admits
-the transcript as ordinary text to the worker. With hosted TTS enabled,
-voice-note replies use Sarvam Bulbul v4 Flash with Simran. Replies too long for
+the transcript as ordinary text to the worker. Voice notes receive text replies
+by default. With hosted TTS enabled, users can tap **Hear This Message** on a
+reply to get audio using Sarvam Bulbul v4 Flash with Simran. Replies too long for
 the caption show a short preview, and **Read More** sends the complete original
 reply as text or, if it exceeds Telegram's message limit, as a Markdown file.
 If synthesis fails or Telegram rejects the voice format, the text reply is
@@ -47,7 +48,7 @@ sent. For replies split across several messages, each button reads its own part.
 If transcription fails, the user is asked to
 send the message as text instead. Temporary input audio is removed after
 transcription. STT initializes its model on startup; the TTS service starts on
-the first voice reply or **Hear This Message** request, so the first audio may
+the first **Hear This Message** request, so the first audio may
 take longer while the service starts. Photos
 are included in the model input; uploaded files are persisted inside the user's
 workspace and their paths are given to the agent. The `codex_generate_image`
