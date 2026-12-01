@@ -5,13 +5,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { TandoorConfig } from "../../shared/src/config.js";
 import { scopeSlug, type WorkerScope } from "../../shared/src/scope.js";
 import { PodmanImageMissing, type Podman } from "./podman.js";
+import { prepareSarvamSecret } from "./sarvam-secret.js";
 import { VoiceServiceNotConfigured, type VoiceEndpointLease } from "./voice-service-connection.js";
 
 const HTTP_STARTUP_TIMEOUT_MS = 30_000;
 const IMAGE_REFRESH_INTERVAL_MS = 30_000;
 const SERVICES = {
-  stt: { tempSize: "256m" },
-  tts: { tempSize: "512m" },
+  stt: { imageName: "tandoor-stt", tempSize: "256m" },
+  tts: { imageName: "tandoor-tts-sarvam", tempSize: "512m" },
 } as const;
 
 export type VoiceServiceKind = keyof typeof SERVICES;
@@ -28,6 +29,8 @@ export class PodmanVoiceService {
   private endpoint: VoiceEndpoint | undefined;
   private reconciliation: Promise<VoiceEndpoint> | undefined;
   private imageRefreshTimer: ReturnType<typeof setInterval> | undefined;
+  private ttsSecret?: ReturnType<typeof prepareSarvamSecret>;
+  private ttsSecretRetired = false;
 
   constructor(
     private readonly podman: Podman,
@@ -99,6 +102,12 @@ export class PodmanVoiceService {
     await (this.endpoint ?? this.reconcile());
   }
 
+  async removeContainer(): Promise<void> {
+    this.endpoint = undefined;
+    await this.podman.run(["container", "rm", "--force", "--ignore", "--time", "0", this.name]);
+    await this.retireLegacyJobs();
+  }
+
   private reconcile(): Promise<VoiceEndpoint> {
     return this.reconciliation ??= this.reconcileContainer().finally(() => {
       this.reconciliation = undefined;
@@ -126,12 +135,26 @@ export class PodmanVoiceService {
       .map((name) => rm(join(this.identityDir, name), { force: true })));
   }
 
+  private async retireLegacyJobs(): Promise<void> {
+    if (this.kind !== "tts") return;
+    // Only called once nothing can be using the old offline store.
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      await rm(join(this.dataDir, `jobs.sqlite3${suffix}`), { force: true });
+    }
+  }
+
   private async reconcileContainer(): Promise<VoiceEndpoint> {
     const { kind, name, podman } = this;
     const { signal } = this.shutdown;
     signal.throwIfAborted();
-    const { tempSize } = SERVICES[kind];
-    const image = this.config.workerImage.replace(/tandoor-worker(?=[:/]|$)/, `tandoor-${kind}`);
+    const keyFile = kind === "tts" ? this.config.sarvamTtsKeyFile : undefined;
+    if (kind === "tts" && !keyFile) {
+      throw new VoiceServiceNotConfigured(
+        "Set TANDOOR_SARVAM_API_KEY_FILE to configure hosted TTS.",
+      );
+    }
+    const { imageName, tempSize } = SERVICES[kind];
+    const image = this.config.workerImage.replace(/tandoor-worker(?=[:/]|$)/, imageName);
     if (image === this.config.workerImage) {
       throw new VoiceServiceNotConfigured(`TANDOOR_WORKER_IMAGE must include 'tandoor-worker' to derive the ${kind.toUpperCase()} image name.`);
     }
@@ -141,6 +164,12 @@ export class PodmanVoiceService {
     });
     signal.throwIfAborted();
     if (this.endpoint?.imageId === imageId) return this.endpoint;
+    const secret = keyFile
+      ? await (this.ttsSecret ??= prepareSarvamSecret(podman, name, keyFile).catch((error: unknown) => {
+        delete this.ttsSecret;
+        throw error;
+      }))
+      : undefined;
     await Promise.all([this.prepareIdentities(), mkdir(this.dataDir, { recursive: true, mode: 0o700 })]);
     signal.throwIfAborted();
     const env = `TANDOOR_${kind.toUpperCase()}`;
@@ -153,18 +182,15 @@ export class PodmanVoiceService {
       "--cap-drop=all", "--security-opt=no-new-privileges",
       "--pids-limit=128", "--memory=2g", "--cpus=2", "--cpu-shares=512",
       "--env", `${env}_PORT=8000`,
-      "--env", `${env}_DATABASE=/tandoor/${kind}-data/jobs.sqlite3`,
+      ...(secret ? ["--secret", secret.mount] : ["--env", "TANDOOR_STT_DATABASE=/tandoor/stt-data/jobs.sqlite3"]),
     ];
     const configHash = createHash("sha256").update(JSON.stringify([...args, image])).digest("hex");
-    const exists = await podman.exists(name);
-    if (!(exists && await podman.running(name) && await podman.matchesImageId(name, imageId, configHash))) {
+    if (await podman.running(name) && await podman.matchesImageId(name, imageId, configHash)) {
+      await this.retireLegacyJobs();
+    } else {
       signal.throwIfAborted();
       // New requests must join reconciliation once the replacement starts.
-      this.endpoint = undefined;
-      if (exists) {
-        await podman.run(["rm", "--force", name]);
-        if (await podman.exists(name)) throw new Error(`Podman did not remove the outdated voice service ${name}.`);
-      }
+      await this.removeContainer();
       signal.throwIfAborted();
       await podman.run(["run", "--detach", "--name", name, "--label", `io.tandoor.config-hash=${configHash}`, ...args, imageId]);
     }
@@ -172,6 +198,10 @@ export class PodmanVoiceService {
     await waitForVoiceHttp(url, name, signal);
     signal.throwIfAborted();
     this.endpoint = { imageId, url };
+    if (secret && !this.ttsSecretRetired) {
+      this.ttsSecretRetired = true;
+      void secret.retirePrevious().catch(() => console.warn(`Could not remove superseded Sarvam secrets for ${name}.`));
+    }
     this.watchImage();
     return this.endpoint;
   }

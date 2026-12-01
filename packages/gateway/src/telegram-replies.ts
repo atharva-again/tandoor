@@ -18,7 +18,7 @@ type ReplyCheckpoint =
   | { phase: "done"; deliveryTaskId: TaskId };
 
 export function createTelegramReplyTask(
-  ui: TelegramUI, connectWorker: ConnectWorker, deliveryTask: ResponseDeliveryTask, voiceReplyTask: VoiceReplyTask,
+  ui: TelegramUI, connectWorker: ConnectWorker, deliveryTask: ResponseDeliveryTask, voiceReplyTask?: VoiceReplyTask,
 ) {
   const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
   return defineTask<ReplyInput, ReplyCheckpoint, null>({
@@ -78,13 +78,13 @@ export function createTelegramReplyTask(
           ...(presentation ? { presentation } : {}),
         };
         let spokenText = "";
-        if (input.voiceResponse) {
+        if (voiceReplyTask && input.voiceResponse) {
           try { spokenText = speechText(response.text); }
           catch (error) { runtime.report(error); }
         }
         await runtime.commit(async (tx) => {
           const options = { ownership: { kind: "task", taskId: id } } as const;
-          const deliveryTaskId = spokenText
+          const deliveryTaskId = voiceReplyTask && spokenText
             ? await queueVoiceReply(tx, voiceReplyTask, options, delivery, spokenText, runtime.now())
             : await queueResponseDelivery(tx, deliveryTask, delivery, options);
           return {

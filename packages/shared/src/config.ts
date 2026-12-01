@@ -24,6 +24,7 @@ export interface TandoorConfig {
   modelProvider: typeof FIXED_MODEL_PROVIDER;
   modelId: typeof FIXED_MODEL_ID;
   contextDevApiKey?: string;
+  sarvamTtsKeyFile?: string;
   mcpServersJson?: string;
   mcpOAuthEnabled: boolean;
   mcpOAuthRedirectUri: string;
@@ -97,6 +98,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
   const allowedUserIds = csvSet(env.TANDOOR_ALLOWED_USER_IDS);
   const errors: string[] = [];
   const contextDevApiKey = env.TANDOOR_CONTEXT_DEV_API_KEY?.trim();
+  const sarvamTtsKeyFile = env.TANDOOR_SARVAM_API_KEY_FILE?.trim();
   const mcpServersJson = env.TANDOOR_MCP_SERVERS_JSON?.trim();
   const googleOAuthClientFile = env.TANDOOR_GOOGLE_OAUTH_CLIENT_FILE?.trim();
   const googleOAuthWebClientFile = env.TANDOOR_GOOGLE_OAUTH_WEB_CLIENT_FILE?.trim();
@@ -183,6 +185,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
     modelProvider: FIXED_MODEL_PROVIDER,
     modelId: FIXED_MODEL_ID,
     ...(contextDevApiKey ? { contextDevApiKey } : {}),
+    ...(sarvamTtsKeyFile ? { sarvamTtsKeyFile: resolve(sarvamTtsKeyFile) } : {}),
     ...(mcpServersJson ? { mcpServersJson } : {}),
     mcpOAuthEnabled,
     mcpOAuthRedirectUri: validateMcpOAuthRedirectUri(mcpOAuthRedirectUri),

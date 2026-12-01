@@ -7,6 +7,7 @@ import {
   deliveryRetryDelay, queueResponseDelivery, type ResponseDeliveryInput, type ResponseDeliveryTask,
 } from "./response-delivery.js";
 import { revokeSchedulesForDestination } from "./schedule-state.js";
+import { audioPlaybackUnavailable } from "./telegram-base.js";
 import { discardTelegramStatus } from "./telegram-delivery.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
 import {
@@ -26,7 +27,8 @@ const completed = { status: "terminal", outcome: { status: "completed", result: 
 type VoiceReplyAddress = Pick<ResponseDeliveryInput, "target" | "deliveryId" | "presentation" | "replyToMessageId"> & {
   sourceMarkupAfterAudio?: InlineKeyboardMarkup;
 };
-type VoiceReplyInput = VoiceReplyAddress & { token: string; deadlineAt: number };
+// Older checkpoints have no provider and must never be replayed against hosted synthesis.
+type VoiceReplyInput = VoiceReplyAddress & { token: string; deadlineAt: number; provider?: "sarvam" };
 type Handoff = "original" | "attachments" | "unconfirmed";
 type VoiceReplyCheckpoint =
   | { phase: "synthesize"; operation: "start" | VoiceJobOperation }
@@ -53,6 +55,7 @@ export async function queueVoiceReply(
 ) {
   const id = await tx.createTask(task, {
     ...address,
+    provider: "sarvam",
     token: randomBytes(8).toString("hex"), deadlineAt: now + SYNTHESIS_TIMEOUT_MS,
   }, options);
   Object.assign(await tx.doc(ReplyText, id), { original: response.text, spoken });
@@ -79,8 +82,13 @@ async function settleVoiceUpload(tx: Tx, id: TaskId, reply: Exclude<Handoff, "or
   return { status: "running", checkpoint: handoff(reply) } as const;
 }
 
-export function createVoiceReplyTask(ui: TelegramUI, synthesizer: VoiceSynthesizer, deliveryTask: ResponseDeliveryTask) {
+export function createVoiceReplyTask(
+  ui: TelegramUI, synthesizer: VoiceSynthesizer | undefined, deliveryTask: ResponseDeliveryTask,
+) {
   const { api } = ui.bot;
+  const playbackFailure = synthesizer
+    ? "Could not send audio for this message. You can tap Hear This Message to try again."
+    : audioPlaybackUnavailable;
   return defineTask<VoiceReplyInput, VoiceReplyCheckpoint, null>({
     name: "tandoor.telegram-voice-reply",
     version: 1,
@@ -93,6 +101,10 @@ export function createVoiceReplyTask(ui: TelegramUI, synthesizer: VoiceSynthesiz
         if (!ui.isAllowed(identity)) {
           await discardTelegramStatus(ui, target, statusId, runtime.signal);
           await runtime.commit(() => completed, context);
+          return;
+        }
+        if (!synthesizer || input.provider !== "sarvam") {
+          await runtime.commit(() => ({ status: "running", checkpoint: handoff("original") }), context);
           return;
         }
         const { operation } = state.checkpoint;
@@ -140,7 +152,7 @@ export function createVoiceReplyTask(ui: TelegramUI, synthesizer: VoiceSynthesiz
           return;
         }
         const remaining = deadlineAt - runtime.now();
-        if (remaining <= 0) {
+        if (!synthesizer || input.provider !== "sarvam" || remaining <= 0) {
           await fallback();
           return;
         }
@@ -262,7 +274,7 @@ export function createVoiceReplyTask(ui: TelegramUI, synthesizer: VoiceSynthesiz
         if (reply === "original" && !text) throw new Error("The voice reply text is missing.");
         const status = reply === "original" ? presentation : presentation && { statusMessageId: presentation.statusMessageId };
         const fallback = reply === "unconfirmed" ? "Could not confirm delivery of the voice reply."
-          : replyToMessageId !== undefined ? "Could not send audio for this message. You can tap Hear This Message to try again."
+          : replyToMessageId !== undefined ? playbackFailure
           : text?.original ?? "";
         await runtime.commit(async (tx) => {
           const deliveryTaskId = await queueResponseDelivery(tx, deliveryTask, {

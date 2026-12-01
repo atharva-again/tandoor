@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDocFamily, type TaskId } from "@earendil-works/pi-durable";
 import type { RichBlock, RichText } from "grammy/types";
 import type { GatewayWorkStore } from "./gateway-work-store.js";
-import { callbackIdentity, hearMessageCallback } from "./telegram-base.js";
+import { audioPlaybackUnavailable, callbackIdentity, hearMessageCallback } from "./telegram-base.js";
 import { telegramTarget } from "./telegram-destination.js";
 import { TelegramReceiptWriteFailed } from "./telegram-receipt.js";
 import { withTelegramDeadline } from "./telegram-send-policy.js";
@@ -61,15 +61,22 @@ function blockText(blocks: RichBlock[]): string {
   }).filter(Boolean).join("\n");
 }
 
-export function registerHearMessage(ui: TelegramUI, store: GatewayWorkStore, task: VoiceReplyTask): void {
+export function registerHearMessage(ui: TelegramUI, store: GatewayWorkStore, task?: VoiceReplyTask): void {
   ui.bot.callbackQuery(hearMessageCallback, async (ctx) => {
     const callback = callbackIdentity(ctx);
     const { message, id: callbackId } = ctx.callbackQuery;
+    const answer = (text: string) => withTelegramDeadline((signal) =>
+      ctx.answerCallbackQuery({ text }, signal),
+    ).catch(() => undefined);
     let notice = "This message is no longer available to read aloud.";
     if (callback && callback.identity.chatId === callback.identity.senderId && ui.isAllowed(callback.identity) &&
       message && "from" in message && message.from?.id === ui.bot.botInfo.id &&
       message.reply_markup?.inline_keyboard.some((row) =>
         row.some((button) => "callback_data" in button && button.callback_data === hearMessageCallback))) {
+      if (!task) {
+        await answer(audioPlaybackUnavailable);
+        return;
+      }
       const remainingKeyboard = message.reply_markup.inline_keyboard.map((row) =>
         row.filter((button) => !("callback_data" in button && button.callback_data === hearMessageCallback)),
       ).filter((row) => row.length > 0);
@@ -112,6 +119,6 @@ export function registerHearMessage(ui: TelegramUI, store: GatewayWorkStore, tas
         }
       }
     }
-    await withTelegramDeadline((signal) => ctx.answerCallbackQuery({ text: notice }, signal)).catch(() => undefined);
+    await answer(notice);
   });
 }

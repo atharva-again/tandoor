@@ -8,13 +8,15 @@ export class PodmanImageMissing extends Error {}
 export class Podman {
   constructor(private readonly executable: string) {}
 
-  async run(args: string[]): Promise<string> {
-    const result = await execFileAsync(this.executable, args, {
+  async run(args: string[], input?: string): Promise<string> {
+    const command = execFileAsync(this.executable, args, {
       encoding: "utf8",
       timeout: 120_000,
       maxBuffer: 2 * 1024 * 1024,
     });
-    return result.stdout;
+    // An early child exit can close the pipe; execFile reports the command failure.
+    if (input !== undefined) command.child.stdin?.on("error", () => {}).end(input);
+    return (await command).stdout;
   }
 
   async exists(name: string): Promise<boolean> {

@@ -81,7 +81,9 @@ export class PodmanWorkerManager {
     }
   }
 
-  startVoiceServices(): void {
+  async startVoiceServices(): Promise<void> {
+    // A previously configured container can still have jobs even when the gateway no longer submits any.
+    if (!this.config.sarvamTtsKeyFile) await this.voiceServices.tts.removeContainer();
     // Revoke stale voice identities even if no new jobs arrive. STT can warm up in the background.
     for (const [kind, service] of Object.entries(this.voiceServices)) {
       const preparation = service.prepareIdentities().then(async () => {
