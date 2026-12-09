@@ -1,94 +1,186 @@
 import { InputFile } from "grammy";
 import type { AbortSignal as TelegramSignal } from "abort-controller";
-import type { AgentResponse } from "../../shared/src/agent-response.js";
+import { RESPONSE_LIMITS, type AgentResponse, type ResponseAttachment } from "../../shared/src/agent-response.js";
 import { splitTelegramText } from "./telegram-message-formatting.js";
 import { safeTelegramFilename, type HearMessageOptions } from "./telegram-base.js";
-import type { DeliveryDisposition, DeliveryFailure, ResponseDeliveryAdapter, ResponseDeliveryAddress, ResponseDeliveryInput } from "./response-delivery.js";
+import type { ResponseDeliveryAddress } from "./telegram-delivery-task.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
 import type { ScheduledWorkTarget } from "../../shared/src/schedule-model.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import {
-  classifyTelegramSendFailure, formatRejected, mediaRejected, messageNotEditable, messageNotModified,
-  TELEGRAM_UPLOAD_TIMEOUT_MS, telegramBadRequest, withTelegramDeadline,
+  formatRejected, mediaRejected, messageNotEditable, messageNotModified, telegramBadRequest, withTelegramDeadline,
 } from "./telegram-send-policy.js";
 
+// One album has one deadline: budget no more file bytes than a permitted standalone upload.
+const ALBUM_BYTE_LIMIT = RESPONSE_LIMITS.fileBytes;
+type MediaType = "photo" | "animation" | "video" | "document";
+type SingleMediaType = Exclude<MediaType, "video">;
+type MediaItem<T extends MediaType = MediaType> = { type: T; index: number };
+type MediaRun<T extends MediaType> = [MediaItem<T>, ...MediaItem<T>[]];
+type MediaGroup =
+  | { group: "visual"; files: MediaRun<"photo" | "video"> }
+  | { group: "document"; files: MediaRun<"document"> };
+type TextPart = { kind: "text"; text: string };
+type AlbumPart = { kind: "album" } & MediaGroup;
+type FileOperation = { kind: "file"; file: MediaItem<SingleMediaType>; replay: "retry" | "once" };
+export type LegacyTelegramDeliveryPart =
+  | TextPart
+  | { kind: "file"; file: MediaItem }
+  | AlbumPart;
+export type TelegramAlbumOperation = AlbumPart & { replay: "once" };
+export type TelegramDeliveryOperation =
+  | (TextPart & { replay: "retry" })
+  | FileOperation
+  | TelegramAlbumOperation;
+
+export function standaloneFile({ type, index }: MediaItem, replay: FileOperation["replay"]): FileOperation {
+  return { kind: "file", file: { type: type === "video" ? "document" : type, index }, replay };
+}
+
+function mediaType(attachment: ResponseAttachment, grouped: boolean): MediaType {
+  const mime = attachment.mimeType.replace(/;.*/s, "").trim().toLowerCase();
+  if (mime === "image/gif") return "animation";
+  if (mime.startsWith("image/")) return "photo";
+  if (grouped && mime === "video/mp4") return "video";
+  return "document";
+}
+
+function attachmentAt(attachments: readonly ResponseAttachment[], index: number): ResponseAttachment {
+  const attachment = attachments[index];
+  if (!attachment) throw new Error("The planned Telegram attachment is missing.");
+  return attachment;
+}
+
+function decodedBytes({ data }: ResponseAttachment): number {
+  // Worker snapshots use canonical base64; measure decoded bytes without allocating a Buffer.
+  return Buffer.byteLength(data, "base64");
+}
+
+export function albumFitsUploadBudget(album: TelegramAlbumOperation, attachments: readonly ResponseAttachment[]): boolean {
+  return album.files.reduce((bytes, { index }) => bytes + decodedBytes(attachmentAt(attachments, index)), 0) <= ALBUM_BYTE_LIMIT;
+}
+
+function telegramFile(attachments: readonly ResponseAttachment[], index: number): InputFile {
+  const attachment = attachmentAt(attachments, index);
+  return new InputFile(Buffer.from(attachment.data, "base64"), safeTelegramFilename(attachment.filename));
+}
+
 /** Telegram text and attachment transport; its callers own checkpoints and retries. */
-export class TelegramDelivery implements ResponseDeliveryAdapter {
+export class TelegramDelivery {
   constructor(private readonly ui: TelegramUI, private readonly playback?: HearMessageOptions) {}
 
   isAllowed(target: ScheduledWorkTarget): boolean {
     return this.ui.isAllowed(telegramIdentityForTarget(target));
   }
 
-  private chunks({ text, attachments }: AgentResponse): string[] {
-    return text.trim() ? splitTelegramText(text) : attachments.length ? [] : ["(No text response.)"];
-  }
-
-  partCount(response: AgentResponse): number {
-    return this.chunks(response).length + response.attachments.length;
-  }
-
-  sendPart(input: ResponseDeliveryInput, index: number, signal: AbortSignal): Promise<void> {
-    return withTelegramDeadline((deadline) => this.send(input, index, deadline), signal, TELEGRAM_UPLOAD_TIMEOUT_MS);
-  }
-
-  private async send(input: ResponseDeliveryInput, index: number, sendSignal: TelegramSignal): Promise<void> {
-    const identity = telegramIdentityForTarget(input.target);
-    const options = {};
-    const { api } = this.ui.bot;
-    const chunks = this.chunks(input.response);
-    if (index < chunks.length) {
-      const text = chunks[index]!;
-      // An audio failure notice should not invite another audio request.
-      if (input.replyToMessageId !== undefined) {
-        await api.sendMessage(identity.chatId, text, { reply_parameters: { message_id: input.replyToMessageId } }, sendSignal);
-        return;
+  plan({ text, attachments }: AgentResponse, mode: "legacy" | "grouped"): TelegramDeliveryOperation[] {
+    // Legacy checkpoints count these exact text chunks followed by individual files.
+    const grouped = mode === "grouped";
+    const parts: TelegramDeliveryOperation[] = text.trim()
+      ? splitTelegramText(text).map((text) => ({ kind: "text", text, replay: "retry" }))
+      : [];
+    // Group only consecutive compatible files, preserving the worker's attachment order.
+    let open: { media: MediaGroup; bytes: number } | undefined;
+    const flush = () => {
+      if (!open) return;
+      const { media } = open;
+      parts.push(media.files.length === 1 ? standaloneFile(media.files[0], "retry") : { kind: "album", ...media, replay: "once" });
+      open = undefined;
+    };
+    for (const [index, attachment] of attachments.entries()) {
+      const type = mediaType(attachment, grouped);
+      if (!grouped || type === "animation") {
+        flush();
+        parts.push(standaloneFile({ type, index }, "retry"));
+        continue;
       }
-      if (index === 0 && input.presentation?.editMessageId !== undefined) {
-        const messageId = input.presentation.editMessageId;
-        const options = this.playback ?? { reply_markup: { inline_keyboard: [] } };
-        try {
-          await api.editMessageText(identity.chatId, messageId, { markdown: text }, options, sendSignal);
-        } catch (error) {
-          if (telegramBadRequest(error, messageNotModified)) return;
-          if (telegramBadRequest(error, messageNotEditable)) {
-            await this.sendText(identity.chatId, text, sendSignal);
-            return;
-          }
-          if (!telegramBadRequest(error, formatRejected)) throw error;
-          try {
-            await api.editMessageText(identity.chatId, messageId, text, options, sendSignal);
-          } catch (plainError) {
-            if (telegramBadRequest(plainError, messageNotModified)) return;
-            if (!telegramBadRequest(plainError, messageNotEditable)) throw plainError;
-            await api.sendMessage(identity.chatId, text, this.playback, sendSignal);
-          }
+      const bytes = decodedBytes(attachment);
+      if (open && open.media.files.length < 10 && open.bytes + bytes <= ALBUM_BYTE_LIMIT) {
+        const { media } = open;
+        if (media.group === "document" && type === "document") {
+          media.files.push({ type, index });
+          open.bytes += bytes;
+          continue;
         }
-      } else {
-        await this.sendText(identity.chatId, text, sendSignal);
+        if (media.group === "visual" && type !== "document") {
+          media.files.push({ type, index });
+          open.bytes += bytes;
+          continue;
+        }
       }
-      return;
+      flush();
+      open = {
+        bytes,
+        media: type === "document"
+          ? { group: "document", files: [{ type, index }] }
+          : { group: "visual", files: [{ type, index }] },
+      };
     }
-    const attachment = input.response.attachments[index - chunks.length];
-    if (!attachment) throw new Error("The response part does not exist.");
-    const file = new InputFile(Buffer.from(attachment.data, "base64"), safeTelegramFilename(attachment.filename));
-    const mime = attachment.mimeType.toLowerCase().split(";")[0]?.trim() ?? "";
-    if (mime.startsWith("image/")) {
+    flush();
+    return parts.length ? parts : [{ kind: "text", text: "(No text response.)", replay: "retry" }];
+  }
+
+  prepare(
+    input: ResponseDeliveryAddress, part: TelegramDeliveryOperation, attachments: readonly ResponseAttachment[], editPreview: boolean,
+  ): (signal: TelegramSignal) => Promise<unknown> {
+    const { chatId } = telegramIdentityForTarget(input.target);
+    const { api } = this.ui.bot;
+    if (part.kind === "text") {
+      return (signal) => this.sendAnswer(chatId, input, part.text, editPreview, signal);
+    }
+
+    if (part.kind === "album") {
+      const upload = <T extends "photo" | "video" | "document">({ type, index }: MediaItem<T>) => ({
+        type, media: telegramFile(attachments, index),
+      });
+      const media = part.group === "visual"
+        ? part.files.map(upload<"photo" | "video">)
+        : part.files.map(upload<"document">);
+      return (signal) => api.sendMediaGroup(chatId, media, {}, signal);
+    }
+
+    const { type, index } = part.file;
+    const file = telegramFile(attachments, index);
+    if (type === "document") return (signal) => api.sendDocument(chatId, file, {}, signal);
+    return async (signal) => {
       try {
-        if (mime === "image/gif") await api.sendAnimation(identity.chatId, file, options, sendSignal);
-        else await api.sendPhoto(identity.chatId, file, options, sendSignal);
-        return;
+        if (type === "photo") await api.sendPhoto(chatId, file, {}, signal);
+        else await api.sendAnimation(chatId, file, {}, signal);
       } catch (error) {
         if (!telegramBadRequest(error, mediaRejected)) throw error;
+        await api.sendDocument(chatId, file, {}, signal);
       }
-    }
-    await api.sendDocument(identity.chatId, file, options, sendSignal);
+    };
   }
 
-  classifyFailure(error: unknown): DeliveryFailure {
-    const failure = classifyTelegramSendFailure(error);
-    // Multipart replies intentionally retry ambiguous sends; voice uploads do not.
-    return failure.kind === "unconfirmed" ? { kind: "retry" } : failure;
+  private async sendAnswer(
+    chatId: number, { replyToMessageId, presentation }: ResponseDeliveryAddress,
+    text: string, editPreview: boolean, signal: TelegramSignal,
+  ): Promise<void> {
+    const { api } = this.ui.bot;
+    // An audio failure notice should not invite another audio request.
+    if (replyToMessageId !== undefined) {
+      await api.sendMessage(chatId, text, { reply_parameters: { message_id: replyToMessageId } }, signal);
+      return;
+    }
+    const messageId = editPreview ? presentation?.editMessageId : undefined;
+    if (messageId === undefined) return this.sendText(chatId, text, signal);
+
+    const options = this.playback ?? { reply_markup: { inline_keyboard: [] } };
+    for (const body of [{ markdown: text }, text]) {
+      try {
+        await api.editMessageText(chatId, messageId, body, options, signal);
+        return;
+      } catch (error) {
+        if (telegramBadRequest(error, messageNotModified)) return;
+        if (telegramBadRequest(error, messageNotEditable)) {
+          if (typeof body === "string") await api.sendMessage(chatId, text, this.playback, signal);
+          else await this.sendText(chatId, text, signal);
+          return;
+        }
+        if (typeof body === "string" || !telegramBadRequest(error, formatRejected)) throw error;
+      }
+    }
   }
 
   private async sendText(chatId: number, text: string, signal: TelegramSignal): Promise<void> {
@@ -100,12 +192,11 @@ export class TelegramDelivery implements ResponseDeliveryAdapter {
     }
   }
 
-  async cleanup(input: ResponseDeliveryAddress, disposition: DeliveryDisposition): Promise<void> {
+  async cleanup(input: ResponseDeliveryAddress, keepPreview = false): Promise<void> {
     const presentation = input.presentation;
     if (!presentation) return;
     // An editable preview becomes the answer. Only a separate Stop/status message is disposable.
-    if (disposition.kind === "delivered" && presentation.editMessageId === presentation.statusMessageId &&
-      this.chunks(disposition.response).length) return;
+    if (keepPreview && presentation.editMessageId === presentation.statusMessageId) return;
     await discardTelegramStatus(this.ui, input.target, presentation.statusMessageId);
   }
 }

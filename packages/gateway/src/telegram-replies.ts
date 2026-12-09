@@ -1,7 +1,7 @@
 import { defineTask, type TaskId } from "@earendil-works/pi-durable";
 import type { MessageReference } from "../../shared/src/grpc.js";
 import type { ScheduledWorkTarget } from "../../shared/src/schedule-model.js";
-import { queueResponseDelivery, type ResponseDeliveryTask } from "./response-delivery.js";
+import { queueResponseDelivery, type ResponseDeliveryTask } from "./telegram-delivery-task.js";
 import { discardTelegramStatus } from "./telegram-delivery.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
 import { TelegramResponsePresenter } from "./telegram-response-presenter.js";

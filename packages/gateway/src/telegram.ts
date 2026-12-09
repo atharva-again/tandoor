@@ -8,7 +8,7 @@ import { defineExtension } from "@earendil-works/pi-durable";
 import type { TandoorConfig } from "../../shared/src/config.js";
 import { ContextWebService } from "./context-web.js";
 import { GatewayWorkStore } from "./gateway-work-store.js";
-import { createResponseDeliveryTask } from "./response-delivery.js";
+import { createTelegramDeliveryTask } from "./telegram-delivery-task.js";
 import { ScheduleService } from "./schedule-service.js";
 import { hearMessageOptions } from "./telegram-base.js";
 import { TELEGRAM_COMMANDS, TelegramCommands } from "./telegram-commands.js";
@@ -79,7 +79,7 @@ export class TelegramGateway {
       : undefined;
     const playback = synthesizer ? hearMessageOptions : undefined;
     const delivery = new TelegramDelivery(ui, playback);
-    const deliveryTask = createResponseDeliveryTask(new Map([["telegram", delivery]]), await legacyDeliveryIds(config.dataDir));
+    const deliveryTask = createTelegramDeliveryTask(delivery, await legacyDeliveryIds(config.dataDir));
     const readMoreTask = createTelegramReadMoreTask(ui, playback);
     // Always register the task definition so existing checkpoints can finish.
     const voiceReplyTask = createVoiceReplyTask(ui, synthesizer, deliveryTask);

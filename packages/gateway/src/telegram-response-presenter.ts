@@ -1,5 +1,5 @@
 import type { TelegramMessageIdentity } from "../../shared/src/scope.js";
-import type { ResponsePresentation } from "./response-delivery.js";
+import type { ResponsePresentation } from "./telegram-delivery-task.js";
 import { previewText, splitTelegramText } from "./telegram-message-formatting.js";
 import type { InlineKeyboardMarkup } from "./telegram-base.js";
 import type { TelegramUI } from "./telegram-ui.js";

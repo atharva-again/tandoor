@@ -3,13 +3,12 @@ import { defineTask } from "@earendil-works/pi-durable";
 import { InputFile } from "grammy";
 import type { ScheduledWorkTarget } from "../../shared/src/schedule-model.js";
 import type { GatewayWorkStore } from "./gateway-work-store.js";
-import { deliveryRetryDelay } from "./response-delivery.js";
 import { revokeSchedulesForDestination } from "./schedule-state.js";
 import { callbackIdentity, type HearMessageOptions } from "./telegram-base.js";
 import { telegramIdentityForTarget, telegramTarget } from "./telegram-destination.js";
 import { TELEGRAM_TEXT_LIMIT } from "./telegram-message-formatting.js";
 import { TelegramReceiptWriteFailed } from "./telegram-receipt.js";
-import { sendTelegramOnce, TELEGRAM_UPLOAD_TIMEOUT_MS, withTelegramDeadline } from "./telegram-send-policy.js";
+import { deliveryRetryDelay, sendTelegramOnce, TELEGRAM_UPLOAD_TIMEOUT_MS, withTelegramDeadline } from "./telegram-send-policy.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import { claimVoiceCallback, readVoiceContinuation, VoiceReplyExpired, voiceReadMorePattern } from "./telegram-voice-continuation.js";
 

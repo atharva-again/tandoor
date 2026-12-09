@@ -1,8 +1,17 @@
 import { GrammyError } from "grammy";
 import { AbortController, type AbortSignal as TelegramSignal } from "abort-controller";
-import type { DeliveryFailure } from "./response-delivery.js";
 
 export const TELEGRAM_UPLOAD_TIMEOUT_MS = 90_000;
+
+type DeliveryFailure =
+  | { kind: "retry"; minimumDelayMs?: number }
+  | { kind: "unreachable" }
+  | { kind: "rejected" }
+  | { kind: "unconfirmed" };
+
+export function deliveryRetryDelay(attempt: number, minimumDelayMs = 0): number {
+  return Math.max(Math.min(60 * 60_000, 1_000 * 2 ** Math.min(attempt, 12)), minimumDelayMs);
+}
 
 export async function withTelegramDeadline<T>(
   send: (signal: TelegramSignal) => Promise<T>, signal?: AbortSignal, ms = 8_000,
@@ -29,9 +38,7 @@ export const mediaRejected = /invalid (?:photo|image|animation)|(?:photo|image|a
 export const messageNotModified = /message is not modified/i;
 export const messageNotEditable = /message to edit not found|message (?:can't|can not) be edited/i;
 
-type TelegramSendFailure = DeliveryFailure | { kind: "unconfirmed" };
-
-export function classifyTelegramSendFailure(error: unknown): TelegramSendFailure {
+export function classifyTelegramSendFailure(error: unknown): DeliveryFailure {
   // An HTTP/network failure may have happened after Telegram accepted the send.
   if (!(error instanceof GrammyError)) return { kind: "unconfirmed" };
   const { error_code: code, description, parameters } = error;
@@ -43,17 +50,11 @@ export function classifyTelegramSendFailure(error: unknown): TelegramSendFailure
   return { kind: "rejected" };
 }
 
-/** A restart after intent must be treated as an ambiguous send, never as permission to replay. */
-export async function sendTelegramOnce(
+export async function sendTelegram(
   runtime: { signal: AbortSignal; report(error: unknown): void },
-  recordIntent: () => Promise<void>,
   send: (signal: TelegramSignal) => Promise<unknown>,
-  remaining: () => number = () => TELEGRAM_UPLOAD_TIMEOUT_MS,
-): Promise<TelegramSendFailure | { kind: "sent" | "expired" }> {
-  if (remaining() <= 0) return { kind: "expired" };
-  await recordIntent();
-  const timeout = Math.min(TELEGRAM_UPLOAD_TIMEOUT_MS, remaining());
-  if (timeout <= 0) return { kind: "expired" };
+  timeout = TELEGRAM_UPLOAD_TIMEOUT_MS,
+): Promise<DeliveryFailure | { kind: "sent" }> {
   try {
     await withTelegramDeadline(send, runtime.signal, timeout);
     return { kind: "sent" };
@@ -62,4 +63,18 @@ export async function sendTelegramOnce(
     runtime.report(error);
     return classifyTelegramSendFailure(error);
   }
+}
+
+/** A restart after intent must be treated as an ambiguous send, never as permission to replay. */
+export async function sendTelegramOnce(
+  runtime: { signal: AbortSignal; report(error: unknown): void },
+  recordIntent: () => Promise<void>,
+  send: (signal: TelegramSignal) => Promise<unknown>,
+  remaining: () => number = () => TELEGRAM_UPLOAD_TIMEOUT_MS,
+): Promise<DeliveryFailure | { kind: "sent" | "expired" }> {
+  if (remaining() <= 0) return { kind: "expired" };
+  await recordIntent();
+  const timeout = Math.min(TELEGRAM_UPLOAD_TIMEOUT_MS, remaining());
+  if (timeout <= 0) return { kind: "expired" };
+  return sendTelegram(runtime, send, timeout);
 }

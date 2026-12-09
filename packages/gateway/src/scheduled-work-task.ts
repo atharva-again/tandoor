@@ -5,7 +5,7 @@ import {
 } from "../../shared/src/schedule-model.js";
 import type { AgentResponse } from "../../shared/src/agent-response.js";
 import { ScheduleBook, TASK_NAME, finishSchedule, ownsSchedule, scheduleBookKey } from "./schedule-state.js";
-import { queueResponseDelivery, type ResponseDeliveryTask } from "./response-delivery.js";
+import { queueResponseDelivery, type ResponseDeliveryTask } from "./telegram-delivery-task.js";
 
 export type ScheduledExecution =
   | { status: "busy" }

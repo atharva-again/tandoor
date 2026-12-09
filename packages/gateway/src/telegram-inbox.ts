@@ -6,7 +6,7 @@ import { isAgentResponse, restoreAttachment, storeAttachment, type ResponseAttac
 import { isScheduledWorkTarget } from "../../shared/src/schedule-model.js";
 import type { TelegramMessageIdentity } from "../../shared/src/scope.js";
 import type { GatewayWorkStore } from "./gateway-work-store.js";
-import { queueResponseDelivery, type ResponseDeliveryTask } from "./response-delivery.js";
+import { queueResponseDelivery, type ResponseDeliveryTask } from "./telegram-delivery-task.js";
 import type { ReplyInput, TelegramReplyTask } from "./telegram-replies.js";
 import { telegramIdentityForTarget, telegramTarget } from "./telegram-destination.js";
 import type { TelegramUI } from "./telegram-ui.js";

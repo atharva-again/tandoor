@@ -3,15 +3,13 @@ import { defineDoc, defineTask, type TaskId, type TaskOptions, type Tx } from "@
 import { InputFile } from "grammy";
 import type { InlineKeyboardMarkup } from "grammy/types";
 import type { ResponseAttachment } from "../../shared/src/agent-response.js";
-import {
-  deliveryRetryDelay, queueResponseDelivery, type ResponseDeliveryInput, type ResponseDeliveryTask,
-} from "./response-delivery.js";
+import { queueResponseDelivery, type ResponseDeliveryInput, type ResponseDeliveryTask } from "./telegram-delivery-task.js";
 import { revokeSchedulesForDestination } from "./schedule-state.js";
 import { audioPlaybackUnavailable } from "./telegram-base.js";
 import { discardTelegramStatus } from "./telegram-delivery.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
 import {
-  classifyTelegramSendFailure, messageNotModified, sendTelegramOnce, telegramBadRequest, withTelegramDeadline,
+  classifyTelegramSendFailure, deliveryRetryDelay, messageNotModified, sendTelegramOnce, telegramBadRequest, withTelegramDeadline,
 } from "./telegram-send-policy.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import { discardVoiceContinuation, publishVoiceContinuation, voiceReadMoreCallback } from "./telegram-voice-continuation.js";
