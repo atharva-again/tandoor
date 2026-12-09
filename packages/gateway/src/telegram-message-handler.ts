@@ -1,7 +1,9 @@
 import type { Context } from "grammy";
 import type { TelegramAttachment } from "../../shared/src/grpc.js";
 import { conversationKey, type TelegramMessageIdentity } from "../../shared/src/scope.js";
-import { mediaDescription, messageText, parseCommand, senderName, telegramAttachments, telegramIdentity } from "./telegram-base.js";
+import {
+  mediaDescription, messageText, parseCommand, senderName, telegramAttachmentRef, telegramAttachments, telegramIdentity,
+} from "./telegram-base.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import type { TelegramGoogleAuth } from "./telegram-google-auth.js";
 import type { TelegramCommands } from "./telegram-commands.js";
@@ -25,6 +27,19 @@ export class TelegramMessageHandler {
     if ("forum_topic_created" in ctx.message) return;
     if (await google.handleGoogleLoginReply(ctx, identity)) return;
     const rawText = messageText(ctx);
+    const name = senderName(ctx);
+    if ("media_group_id" in ctx.message && ctx.message.media_group_id) {
+      const attachment = telegramAttachmentRef(ctx);
+      try {
+        await inbox.acceptAlbumItem(ctx.message.media_group_id, {
+          messageId: ctx.message.message_id, timestampMs: ctx.message.date * 1_000,
+          caption: rawText, description: mediaDescription(ctx), ...(attachment ? { attachment } : {}),
+        }, identity, name);
+      } catch (error) {
+        throw new TelegramReceiptWriteFailed("Could not durably accept the Telegram album item.", { cause: error });
+      }
+      return;
+    }
     const voiceNote = "voice" in ctx.message && Boolean(ctx.message.voice);
     let attachments: TelegramAttachment[] = [];
     let notice = "";
@@ -38,7 +53,7 @@ export class TelegramMessageHandler {
         requestId: `telegram:${identity.chatId}:${ctx.message.message_id}`,
         conversationKey: conversationKey(identity),
         text: [rawText, notice].filter(Boolean).join("\n") || (!attachments.length ? `[Sent a ${mediaDescription(ctx)} Telegram message.]` : ""),
-        attachments, senderId: String(identity.senderId), senderName: senderName(ctx),
+        attachments, senderId: String(identity.senderId), senderName: name,
         chatId: String(identity.chatId),
         timestampMs: ctx.message.date * 1000,
       }, identity, voiceNote);

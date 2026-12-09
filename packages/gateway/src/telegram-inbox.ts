@@ -3,11 +3,12 @@ import { defineDoc, defineDocFamily, defineTask, type ConversationId, type TaskI
 import { status as grpcStatus } from "@grpc/grpc-js";
 import { isAdmitted, type AgentMessage } from "../../shared/src/grpc.js";
 import { isAgentResponse, restoreAttachment, storeAttachment, type ResponseAttachment } from "../../shared/src/agent-response.js";
-import { isScheduledWorkTarget } from "../../shared/src/schedule-model.js";
-import type { TelegramMessageIdentity } from "../../shared/src/scope.js";
+import { isRecord, isScheduledWorkTarget } from "../../shared/src/schedule-model.js";
+import { conversationKey, type TelegramMessageIdentity } from "../../shared/src/scope.js";
 import type { GatewayWorkStore } from "./gateway-work-store.js";
 import { queueResponseDelivery, type ResponseDeliveryTask } from "./telegram-delivery-task.js";
 import type { ReplyInput, TelegramReplyTask } from "./telegram-replies.js";
+import { downloadTelegramAttachment, TELEGRAM_ATTACHMENT_BYTES, type TelegramAttachmentRef } from "./telegram-base.js";
 import { telegramIdentityForTarget, telegramTarget } from "./telegram-destination.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import { unary, type ConnectWorker } from "./worker-client.js";
@@ -21,13 +22,24 @@ type ReadyMessage = { kind: "ready"; message: StoredMessage; replyMode: "voice" 
 type AwaitingTranscript = { kind: "awaiting-transcript"; message: StoredMessage; taskId: TaskId };
 type PendingMessage = ReadyMessage | AwaitingTranscript | { kind: "legacy-voice"; message: StoredMessage };
 
+export type TelegramAlbumItem = {
+  messageId: number;
+  timestampMs: number;
+  caption: string;
+  description: string;
+  attachment?: TelegramAttachmentRef;
+};
+
 const TRANSCRIPTION_TIMEOUT_MS = 3 * 60_000;
+// Telegram marks album members, but sends no album-complete update.
+const ALBUM_QUIET_MS = 1_000;
 const transcriptionFailure = "I couldn't transcribe that voice message. Please send it as text instead.";
 const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 const aborted = { status: "terminal", outcome: { status: "aborted" } } as const;
 
-type AdmissionInput = Pick<ReplyInput, "target" | "reference"> & { previous: TaskId | null };
+type AdmissionInput = Pick<ReplyInput, "target" | "reference"> & { previous: TaskId | null; album?: true };
 type AdmissionCheckpoint =
+  | { phase: "collect-album" }
   | { phase: "prepare"; attempt: number }
   | { phase: "admit"; attempt: number };
 type TranscriptionInput = Pick<AdmissionInput, "target" | "reference"> & { deadlineAt: number };
@@ -73,6 +85,10 @@ const InputReceipt = defineDocFamily<{ taskId: TaskId | null; pending: PendingMe
 const TranscriptionAudio = defineDoc<{ data: string | null }>({
   kind: "tandoor.telegram-transcription-audio", version: 1, scope: "task",
   initial: () => ({ data: null }), checkpointWhen: () => true,
+});
+const AlbumDraft = defineDoc<{ items: TelegramAlbumItem[]; quietUntil: number }>({
+  kind: "tandoor.telegram-album-draft", version: 1, scope: "task",
+  initial: () => ({ items: [], quietUntil: 0 }), checkpointWhen: () => true,
 });
 const AdmissionLane = defineDocFamily<{ tail: TaskId | null }, null>({
   kind: "tandoor.telegram-admission-lane", version: 1, family: true, scope: "session",
@@ -147,9 +163,9 @@ export function createTelegramAdmissionTask(
   transcriptionTask: TelegramTranscriptionTask,
 ) {
   return defineTask<AdmissionInput, AdmissionCheckpoint, null>({
-    name: "tandoor.telegram-admission", version: 2,
-    initial: () => ({ phase: "prepare", attempt: 0 }),
-    migrate(input, checkpoint) {
+    name: "tandoor.telegram-admission", version: 3,
+    initial: (input) => input.album ? { phase: "collect-album" } : { phase: "prepare", attempt: 0 },
+    migrate(input, checkpoint, version) {
       if (!input || typeof input !== "object" || Array.isArray(input)) {
         throw new Error("The legacy Telegram admission input is invalid.");
       }
@@ -162,16 +178,71 @@ export function createTelegramAdmissionTask(
       if (!checkpoint || typeof checkpoint !== "object" || Array.isArray(checkpoint)) {
         throw new Error("The legacy Telegram admission checkpoint is invalid.");
       }
-      const attempt = checkpoint.phase === "order" ? 0 : checkpoint.phase === "admit" ? checkpoint.attempt : undefined;
+      const attempt = checkpoint.phase === "order" ? 0 : checkpoint.phase === "prepare" || checkpoint.phase === "admit"
+        ? checkpoint.attempt : undefined;
       if (typeof attempt !== "number") {
         throw new Error("The legacy Telegram admission checkpoint is invalid.");
       }
       return {
         input: { target, reference: { requestId: reference.requestId, conversationKey: reference.conversationKey }, previous: previous as TaskId | null },
-        checkpoint: { phase: "prepare", attempt },
+        checkpoint: { phase: version === 2 && checkpoint.phase === "admit" ? "admit" : "prepare", attempt },
       };
     },
     phases: {
+      "collect-album": async ({ id, input, state }, runtime, context) => {
+        const { target, reference } = input;
+        if (!ui.isAllowed(telegramIdentityForTarget(target))) {
+          await runtime.commit(() => aborted, context);
+          return;
+        }
+        const draft = await runtime.snapshot(AlbumDraft, id, context);
+        if (!draft?.items.length) throw new Error("The durable Telegram album is missing.");
+        if (runtime.now() < draft.quietUntil) {
+          await runtime.sleepUntil(draft.quietUntil, state.checkpoint, context);
+          return;
+        }
+        const items = [...draft.items].sort((a, b) => a.messageId - b.messageId);
+        const attachments: ResponseAttachment[] = [];
+        const text: string[] = [];
+        let bytes = 0;
+        for (const item of items) {
+          if (item.caption.trim()) text.push(item.caption);
+          if (!item.attachment) {
+            text.push(`[Sent a ${item.description} in the Telegram album.]`);
+            continue;
+          }
+          try {
+            const file = await downloadTelegramAttachment(ui.bot.api, ui.bot.token, item.attachment, runtime.signal);
+            if (bytes + file.data.byteLength > TELEGRAM_ATTACHMENT_BYTES) {
+              text.push(`Attachment unavailable: ${file.filename} exceeds the album's combined 20 MB limit.`);
+              continue;
+            }
+            bytes += file.data.byteLength;
+            attachments.push(storeAttachment(file));
+          } catch (error) {
+            runtime.signal.throwIfAborted();
+            text.push(`Attachment unavailable: ${item.attachment.filename}: ${error instanceof Error ? error.message : "download failed."}`);
+          }
+        }
+        await runtime.commit(async (tx) => {
+          const current = await tx.doc(AlbumDraft, id);
+          // More items may have arrived while these files were downloading.
+          if (current.items.length !== items.length) {
+            return { status: "sleeping", until: current.quietUntil, checkpoint: state.checkpoint };
+          }
+          const receipt = await tx.doc(InputReceipt, reference.requestId, null);
+          receipt.pending = {
+            kind: "ready", replyMode: "text",
+            message: {
+              ...reference, channel: "telegram", chatId: String(target.destination.chatId),
+              senderId: target.actorId, senderName: target.senderName, timestampMs: items[0]!.timestampMs,
+              text: text.join("\n"), attachments,
+            },
+          };
+          await tx.retireDoc(AlbumDraft, id);
+          return { status: "running", checkpoint: { phase: "prepare", attempt: 0 } };
+        }, context);
+      },
       prepare: async ({ id, input, state }, runtime, context) => {
         const { previous, target, reference } = input;
         const checkpoint = { phase: "admit", attempt: state.checkpoint.attempt } as const;
@@ -279,6 +350,35 @@ export class TelegramInbox {
     private readonly task: ReturnType<typeof createTelegramAdmissionTask>,
     private readonly transcriptionTask: TelegramTranscriptionTask,
   ) {}
+
+  /** Record album members before acknowledgement, without waiting on the Telegram file API. */
+  async acceptAlbumItem(
+    groupId: string, item: TelegramAlbumItem, identity: TelegramMessageIdentity, senderName: string,
+  ): Promise<void> {
+    const { harness, rootId } = this.store;
+    const reference = {
+      requestId: `telegram:${identity.chatId}:album:${groupId}`, conversationKey: conversationKey(identity),
+    };
+    await harness.commit(async (tx) => {
+      const receipt = await tx.doc(InputReceipt, reference.requestId, null);
+      let id = receipt.taskId;
+      if (id === null) {
+        const lane = await tx.doc(AdmissionLane, reference.conversationKey, null);
+        id = await tx.createTask(this.task, {
+          reference, target: telegramTarget(identity, senderName), previous: lane.tail, album: true,
+        }, background(rootId));
+        receipt.taskId = lane.tail = id;
+      } else {
+        const task = await tx.task(id);
+        if (!task || !("checkpoint" in task.state) || !isRecord(task.state.checkpoint) ||
+          task.state.checkpoint.phase !== "collect-album") return;
+      }
+      const draft = await tx.doc(AlbumDraft, id);
+      if (draft.items.some(({ messageId }) => messageId === item.messageId)) return;
+      draft.items.push(item);
+      draft.quietUntil = Date.now() + ALBUM_QUIET_MS;
+    }, BACKGROUND_CONTEXT);
+  }
 
   /** Accept locally before Telegram acknowledgement. Only admission, not runs, is ordered here. */
   async accept(message: AgentMessage, identity: TelegramMessageIdentity, voiceNote = false): Promise<void> {

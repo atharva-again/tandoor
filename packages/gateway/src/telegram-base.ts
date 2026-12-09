@@ -1,6 +1,7 @@
-import type { Context } from "grammy";
+import type { Api, Context } from "grammy";
 import type { TelegramAttachment } from "../../shared/src/grpc.js";
 import type { TelegramMessageIdentity } from "../../shared/src/scope.js";
+import { withTelegramDeadline } from "./telegram-send-policy.js";
 
 export type InlineKeyboardButton =
   | { text: string; callback_data: string; url?: never; copy_text?: never }
@@ -53,41 +54,54 @@ export function mediaDescription(ctx: Context): string {
     .find((kind) => kind in message) ?? "non-text" : "message";
 }
 
-async function downloadAttachment(
-  ctx: Context, token: string, fileId: string, filename: string, mimeType: string, fileSize?: number,
+export const TELEGRAM_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+export type TelegramAttachmentRef = { fileId: string; filename: string; mimeType: string; fileSize?: number };
+
+export async function downloadTelegramAttachment(
+  api: Api, token: string, { fileId, filename, mimeType, fileSize }: TelegramAttachmentRef, signal?: AbortSignal,
 ): Promise<TelegramAttachment> {
-  const limit = 20 * 1024 * 1024;
-  if (fileSize !== undefined && fileSize > limit) throw new Error("Telegram attachments larger than 20 MB are not supported.");
-  const file = await ctx.api.getFile(fileId);
+  if (fileSize !== undefined && fileSize > TELEGRAM_ATTACHMENT_BYTES) {
+    throw new Error("Telegram attachments larger than 20 MB are not supported.");
+  }
+  const file = signal ? await withTelegramDeadline((deadline) => api.getFile(fileId, deadline), signal) : await api.getFile(fileId);
   if (!file.file_path) throw new Error("Telegram provided no attachment download path.");
   let response: Response;
+  const timeout = AbortSignal.timeout(30_000);
   try {
-    response = await fetch(`https://api.telegram.org/file/bot${token}/${file.file_path}`, { signal: AbortSignal.timeout(30_000) });
+    response = await fetch(`https://api.telegram.org/file/bot${token}/${file.file_path}`, {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
   } catch { throw new Error("Could not download the Telegram attachment."); }
   if (!response.ok) throw new Error("Telegram could not provide the attachment.");
   const data = Buffer.from(await response.arrayBuffer());
-  if (data.byteLength > limit) throw new Error("Telegram attachments larger than 20 MB are not supported.");
+  if (data.byteLength > TELEGRAM_ATTACHMENT_BYTES) throw new Error("Telegram attachments larger than 20 MB are not supported.");
   return { filename, mimeType, data };
 }
 
-export async function telegramAttachments(ctx: Context, token: string): Promise<TelegramAttachment[]> {
+export function telegramAttachmentRef(ctx: Context): TelegramAttachmentRef | undefined {
   const message = ctx.message;
-  if (!message) return [];
+  if (!message) return undefined;
+  const ref = (file: { file_id: string; file_size?: number }, filename: string, mimeType: string): TelegramAttachmentRef => ({
+    fileId: file.file_id, filename, mimeType, ...(file.file_size === undefined ? {} : { fileSize: file.file_size }),
+  });
   if ("voice" in message && message.voice) {
     const voice = message.voice;
-    return [await downloadAttachment(
-      ctx, token, voice.file_id, `voice-${message.message_id}.oga`, voice.mime_type || "audio/ogg", voice.file_size,
-    )];
+    return ref(voice, `voice-${message.message_id}.oga`, voice.mime_type || "audio/ogg");
   }
   if ("photo" in message && message.photo?.length) {
     const photo = message.photo.reduce((largest, current) => current.width * current.height > largest.width * largest.height ? current : largest);
-    return [await downloadAttachment(ctx, token, photo.file_id, `photo-${message.message_id}.jpg`, "image/jpeg", photo.file_size)];
+    return ref(photo, `photo-${message.message_id}.jpg`, "image/jpeg");
   }
   if ("document" in message && message.document) {
     const file = message.document;
-    return [await downloadAttachment(ctx, token, file.file_id, file.file_name || `document-${message.message_id}`, file.mime_type || "application/octet-stream", file.file_size)];
+    return ref(file, file.file_name || `document-${message.message_id}`, file.mime_type || "application/octet-stream");
   }
-  return [];
+  return undefined;
+}
+
+export async function telegramAttachments(ctx: Context, token: string): Promise<TelegramAttachment[]> {
+  const ref = telegramAttachmentRef(ctx);
+  return ref ? [await downloadTelegramAttachment(ctx.api, token, ref)] : [];
 }
 
 export function parseCommand(text: string, username: string) {
