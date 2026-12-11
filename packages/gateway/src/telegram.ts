@@ -6,8 +6,12 @@ import { BotError, GrammyError } from "grammy";
 import type { Update } from "grammy/types";
 import { defineExtension } from "@earendil-works/pi-durable";
 import type { TandoorConfig } from "../../shared/src/config.js";
+import { GITHUB_MCP_TOKEN_SERVICE } from "../../shared/src/github-mcp.js";
+import type { WorkerClient } from "../../shared/src/grpc.js";
+import type { WorkerScope } from "../../shared/src/scope.js";
 import { ContextWebService } from "./context-web.js";
 import { GatewayWorkStore } from "./gateway-work-store.js";
+import { GitHubMcpAuth } from "./github-mcp-auth.js";
 import { createTelegramDeliveryTask } from "./telegram-delivery-task.js";
 import { ScheduleService } from "./schedule-service.js";
 import { hearMessageOptions } from "./telegram-base.js";
@@ -46,6 +50,7 @@ export class TelegramGateway {
     private readonly ui: TelegramUI,
     private readonly workers: PodmanWorkerManager,
     private readonly bridge: WorkerIntegrationBridge,
+    private readonly prepareWorker: (scope: WorkerScope, worker: WorkerClient) => Promise<void>,
     private readonly google: TelegramGoogleAuth,
     private readonly oauthCallback: OAuthCallbackServer<import("./oauth-callback-server.js").GoogleOAuthSession>,
     private readonly messages: TelegramMessageHandler,
@@ -57,13 +62,19 @@ export class TelegramGateway {
     const ui = new TelegramUI(config.telegramBotToken, config.allowedUserIds);
     const services = new Map<string, ServiceIntegration>();
     const bridge = new WorkerIntegrationBridge(services);
+    const github = new GitHubMcpAuth(config);
+    services.set(GITHUB_MCP_TOKEN_SERVICE, (scope, request) => github.tokenForWorker(scope, request.payloadJson));
+    const prepareWorker = (scope: WorkerScope, worker: WorkerClient): Promise<void> => {
+      bridge.watchWorker(scope, worker);
+      return github.initializeWorker(worker);
+    };
     const connectWorker: ConnectWorker = async (scope) => {
       const worker = await workers.get(scope);
-      bridge.watchWorker(scope, worker);
+      await prepareWorker(scope, worker);
       return worker;
     };
     const logins = new TelegramLoginCoordinator();
-    const mcpAuth = new TelegramMcpAuth(ui, config, connectWorker);
+    const mcpAuth = new TelegramMcpAuth(ui, config, connectWorker, github);
     const google = new TelegramGoogleAuth(ui, config, connectWorker, logins);
     const oauthCallback = new OAuthCallbackServer({
       config,
@@ -122,7 +133,7 @@ export class TelegramGateway {
       const messages = new TelegramMessageHandler({
         ui, token: config.telegramBotToken, google, commands, inbox,
       });
-      return new TelegramGateway(ui, workers, bridge, google, oauthCallback, messages, schedules, store);
+      return new TelegramGateway(ui, workers, bridge, prepareWorker, google, oauthCallback, messages, schedules, store);
     } catch (error) {
       bridge.stop();
       await store.close().catch(() => undefined);
@@ -148,7 +159,7 @@ export class TelegramGateway {
     this.pollingController = controller;
     const polling = this.pollUpdates(controller);
     this.polling = polling;
-    void this.workers.startKnownWorkers((scope, worker) => this.bridge.watchWorker(scope, worker)).catch((error: unknown) =>
+    void this.workers.startKnownWorkers(this.prepareWorker).catch((error: unknown) =>
       console.warn("Could not enumerate existing workers:", error));
     try {
       await polling;

@@ -29,14 +29,16 @@ import { createCodexImageTool } from "./codex-image.js";
 import { WorkerMessages } from "./messages.js";
 import { AdvanceInboxAfterStop } from "./inbox-after-stop.js";
 import { IntegrationRequestBroker } from "./integration-broker.js";
-import { IntegrationRegistry } from "./integrations.js";
 import { GatewayIntegrationClient } from "./integration-client.js";
+import { createGitHubTokenProvider } from "./github-mcp-token.js";
 import {
   completeGoogleOAuthLogin,
-  createGogIntegrationAdapter,
+  disconnectGoogleAccount,
   GogAgentGuidance,
+  listGoogleAccounts,
   startGoogleOAuthLogin,
   validateGoogleEmail,
+  type GogExecutionOptions,
 } from "./gog.js";
 import { createSchedulingExtension } from "./scheduling.js";
 import { createWebTools } from "./web.js";
@@ -87,7 +89,6 @@ export class DurableWorkerRuntime {
     private readonly models: ReturnType<typeof createModels>,
     private readonly workspace: string,
     readonly integrationBroker: IntegrationRequestBroker,
-    private readonly integrations: IntegrationRegistry,
     codemodeSandbox: CodemodeSandbox,
     mcpRuntime: McpRuntime,
   ) {
@@ -109,19 +110,12 @@ export class DurableWorkerRuntime {
       throw new Error(`Unknown model "${config.modelId}" for provider "${config.modelProvider}".`);
     }
     const integrationBroker = new IntegrationRequestBroker();
-    const integrations = new IntegrationRegistry();
-    integrations.register(
-      createGogIntegrationAdapter({
-        workspace: workspaceRoot,
-        keyringPassword: config.gogKeyringPassword,
-      }),
-    );
     const integrationClient = new GatewayIntegrationClient(config.scope, integrationBroker);
     const registry = createRegistry();
     const codemodeSandbox = new CodemodeSandbox();
     let mcpRuntime: McpRuntime | undefined;
     try {
-      mcpRuntime = await McpRuntime.install(config, registry, workspaceRoot);
+      mcpRuntime = await McpRuntime.install(config, registry, workspaceRoot, createGitHubTokenProvider(config.scope, integrationBroker));
       registry.install(CodingTools);
       registry.install(createCodemodeExtension({ sandbox: codemodeSandbox }));
       registry.install(GogAgentGuidance);
@@ -173,7 +167,6 @@ export class DurableWorkerRuntime {
         models,
         workspaceRoot,
         integrationBroker,
-        integrations,
         codemodeSandbox,
         mcpRuntime,
       );
@@ -202,8 +195,7 @@ export class DurableWorkerRuntime {
     this.googleLoginStarting = true;
     try {
       const result = await startGoogleOAuthLogin(email, {
-        workspace: this.workspace,
-        keyringPassword: this.config.gogKeyringPassword,
+        ...this.gogOptions,
         googleOAuthRedirectUri: this.config.googleOAuthRedirectUri,
         ...(this.config.googleOAuthWebClientFile
           ? { googleOAuthWebClientFile: this.config.googleOAuthWebClientFile }
@@ -224,11 +216,7 @@ export class DurableWorkerRuntime {
     }
   }
 
-  async startMcpLogin(serverName: string): Promise<{
-    authorizationUrl?: string;
-    state?: string;
-    alreadyAuthorized: boolean;
-  }> {
+  startMcpLogin(serverName: string) {
     return this.mcpRuntime.startLogin(serverName);
   }
 
@@ -242,6 +230,10 @@ export class DurableWorkerRuntime {
 
   async logoutMcp(serverName: string): Promise<{ wasConnected: boolean; cancelledLogin: boolean }> {
     return this.mcpRuntime.logout(serverName);
+  }
+
+  reloadGitHubMcp(): Promise<void> {
+    return this.mcpRuntime.reloadGitHub();
   }
 
   async completeGoogleLogin(sessionId: string, authUrl: string): Promise<void> {
@@ -260,8 +252,7 @@ export class DurableWorkerRuntime {
     }
     session.status = "completing";
     const completion = completeGoogleOAuthLogin(session.email, authUrl, {
-      workspace: this.workspace,
-      keyringPassword: this.config.gogKeyringPassword,
+      ...this.gogOptions,
       googleOAuthRedirectUri: this.config.googleOAuthRedirectUri,
     });
     session.completion = completion;
@@ -303,13 +294,16 @@ export class DurableWorkerRuntime {
     return this.integrationBroker.resolve(resolution);
   }
 
-  executeIntegration(
-    integrationId: string,
-    operation: string,
-    payloadJson: string,
-    signal?: AbortSignal,
-  ): Promise<string> {
-    return this.integrations.execute(integrationId, operation, payloadJson, signal);
+  listGoogleAccounts(): Promise<string[]> {
+    return listGoogleAccounts(this.gogOptions);
+  }
+
+  disconnectGoogleAccount(email: string): Promise<void> {
+    return disconnectGoogleAccount(email, this.gogOptions);
+  }
+
+  private get gogOptions(): GogExecutionOptions {
+    return { workspace: this.workspace, keyringPassword: this.config.gogKeyringPassword };
   }
 
   async controlConversation(

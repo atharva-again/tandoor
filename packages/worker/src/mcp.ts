@@ -9,14 +9,13 @@ import {
   normalizeMcpInputSchema,
   toMcpModelContent,
   type McpTransport,
+  type AuthProvider,
   type McpHttpServerConfig,
   type McpStdioServerConfig,
 } from "@earendil-works/pi-mcp";
-import { createMcpAuthProvider } from "@earendil-works/pi-mcp/oauth";
 import {
-  completeMcpSignIn,
+  createMcpAuthProvider,
   McpOAuthAuthorizationRequiredError,
-  startMcpSignIn,
   type McpOAuthSettings,
   type OAuthChallenge,
 } from "@earendil-works/pi-mcp/oauth";
@@ -26,122 +25,28 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseMcpServerConfigs } from "../../shared/src/mcp-config.js";
-import type { ValidMcpServerConfig } from "../../shared/src/mcp-config.js";
-import { FileMcpOAuthStore, mcpOAuthStorePath } from "./mcp-oauth-store.js";
+import { hostedGitHubServer, parseMcpServerConfigs, type HttpMcpServerConfig, type ValidMcpServerConfig } from "../../shared/src/mcp-config.js";
+import {
+  cancelMcpOAuthLogin,
+  completeMcpOAuthLogin,
+  logoutMcpOAuth,
+  startMcpOAuthLogin,
+  type McpLoginStart,
+  type McpOAuthClient,
+} from "../../shared/src/mcp-oauth-login.js";
+import { FileMcpOAuthStore, mcpOAuthStorePath } from "../../shared/src/mcp-oauth-store.js";
 import type { WorkerConfig } from "./config.js";
 
-export async function startMcpOAuthLogin(
-  config: WorkerConfig,
-  serverName: string,
-  server: Extract<ValidMcpServerConfig, { kind: "http" }>,
-  challenge?: OAuthChallenge,
-): Promise<{ authorizationUrl?: string; state?: string; alreadyAuthorized: boolean }> {
-  const oauth = server.config.oauth ?? {};
-  const store = new FileMcpOAuthStore(mcpOAuthStorePath(config.dataDir, serverName, server.config.url));
-  return store.withSignInLock(() =>
-    // Serialize all credential and PKCE mutations with refreshes. The store's
-    // refresh lock is reentrant within this async operation because startMcpSignIn
-    // also uses it for its initial refresh attempt.
-    store.withRefreshLock(async () => {
-      // Callback routing lives in the gateway's memory. A pending flow can therefore
-      // become unreachable after a gateway restart; a new attempt supersedes it.
-      await store.clearPending();
-      const result = await startMcpSignIn({
-        serverUrl: server.config.url,
-        store,
-        settings: oauthSettings(oauth),
-        clientName: "Tandoor",
-        redirectUrl: config.mcpOAuthRedirectUri,
-        ...(challenge ? { challenge } : {}),
-      });
-      if (result.kind === "authorized") {
-        return { alreadyAuthorized: true };
-      }
-      await store.savePending({ authorization: result, expiresAt: Date.now() + 9 * 60_000 });
-      return {
-        authorizationUrl: result.authorizationUrl,
-        state: result.state,
-        alreadyAuthorized: false,
-      };
-    }),
-  );
-}
-
-export async function completeMcpOAuthLogin(
-  config: WorkerConfig,
-  serverName: string,
-  server: Extract<ValidMcpServerConfig, { kind: "http" }>,
-  response: { state: string; code: string; iss?: string },
-): Promise<void> {
-  const oauth = server.config.oauth ?? {};
-  const store = new FileMcpOAuthStore(mcpOAuthStorePath(config.dataDir, serverName, server.config.url));
-  await store.withSignInLock(async () => {
-    const pending = await store.readPending();
-    if (!pending || pending.authorization.state !== response.state || Date.now() > pending.expiresAt) {
-      throw new Error("This MCP sign-in expired or is no longer active. Start it again.");
-    }
-    // Token refresh and interactive sign-in both replace the same durable grant.
-    // Serialize the code exchange with refreshes, but never hold this lock while
-    // the user is in the browser.
-    await store.withRefreshLock(async () => {
-      await completeMcpSignIn({
-        serverUrl: server.config.url,
-        store,
-        settings: oauthSettings(oauth),
-        clientName: "Tandoor",
-        redirectUrl: config.mcpOAuthRedirectUri,
-        authorization: pending.authorization,
-        response,
-      });
-      await store.clearPending();
-    });
-  });
-}
-
-export async function cancelMcpOAuthLogin(
-  config: WorkerConfig,
-  serverName: string,
-  server: Extract<ValidMcpServerConfig, { kind: "http" }>,
-  state: string,
-): Promise<boolean> {
-  const store = new FileMcpOAuthStore(mcpOAuthStorePath(config.dataDir, serverName, server.config.url));
-  return store.withSignInLock(async () => {
-    const pending = await store.readPending();
-    if (!pending || (state && pending.authorization.state !== state)) return false;
-    await store.clearPending();
-    return true;
-  });
-}
-
-export async function logoutMcpOAuth(
-  config: WorkerConfig,
-  serverName: string,
-  server: Extract<ValidMcpServerConfig, { kind: "http" }>,
-): Promise<{ wasConnected: boolean; cancelledLogin: boolean }> {
-  const store = new FileMcpOAuthStore(mcpOAuthStorePath(config.dataDir, serverName, server.config.url));
-  return store.withSignInLock(() =>
-    store.withRefreshLock(async () => {
-      const state = await store.load();
-      const cancelledLogin = (await store.readPending()) !== undefined;
-      await store.clearPending();
-      if (!state) return { wasConnected: false, cancelledLogin };
-
-      const { tokens, tokensExpireAt: _tokensExpireAt, codeVerifier: _codeVerifier, oauthState: _oauthState, ...credentials } = state;
-      await store.save(credentials);
-      return { wasConnected: tokens !== undefined, cancelledLogin };
-    }),
-  );
-}
-
-function oauthSettings(config: NonNullable<import("@earendil-works/pi-mcp").McpHttpServerConfig["oauth"]>): McpOAuthSettings {
-  const { authServerMetadataUrl, ...settings } = config;
-  return {
-    ...settings,
-    ...(authServerMetadataUrl
-      ? { authServerMetadataUrl: new URL(authServerMetadataUrl) }
-      : {}),
+function httpOAuthClient(
+  dataDir: string, name: string, config: McpHttpServerConfig, redirectUrl: string,
+): McpOAuthClient {
+  const { authServerMetadataUrl, ...oauth } = config.oauth ?? {};
+  const settings: McpOAuthSettings = {
+    ...oauth,
+    ...(authServerMetadataUrl ? { authServerMetadataUrl: new URL(authServerMetadataUrl) } : {}),
   };
+  const path = mcpOAuthStorePath(dataDir, name, config.url);
+  return { serverUrl: config.url, clientName: "Tandoor", redirectUrl, settings, store: new FileMcpOAuthStore(path) };
 }
 
 const MCP_STARTUP_TIMEOUT_MS = 10_000;
@@ -154,17 +59,23 @@ interface McpExtensionOptions {
   dataDir: string;
   workspaceRoot: string;
   oauthRedirectUri: string;
+  github?: { server: HttpMcpServerConfig; authProvider: AuthProvider };
   onChallenge?: (serverName: string, challenge: OAuthChallenge) => void;
   onConnectionClosed?: (serverName: string, client: McpClient) => void;
 }
 
 type McpServerHandle = {
+  name: string;
   extension: Extension;
   client?: McpClient;
   error?: unknown;
   retryable: boolean;
   close(): Promise<void>;
 };
+
+type McpDiscovery =
+  | { kind: "connected"; client: McpClient; tools: Tool[] }
+  | { kind: "failed"; error: unknown };
 
 interface McpServerLifecycle {
   generation: number;
@@ -196,10 +107,13 @@ export class McpRuntime {
     private readonly registry: { install(extension: Extension): void },
     private readonly serverConfigs: Map<string, ValidMcpServerConfig>,
     workspaceRoot: string,
+    githubAuth: AuthProvider,
   ) {
+    const githubServer = hostedGitHubServer(serverConfigs);
     this.options = {
       dataDir: config.dataDir,
       workspaceRoot,
+      ...(githubServer ? { github: { server: githubServer, authProvider: githubAuth } } : {}),
       oauthRedirectUri: config.mcpOAuthRedirectUri,
       onChallenge: (name, challenge) => this.challenges.set(name, challenge),
       onConnectionClosed: (name, client) => this.scheduleReconnect(name, client),
@@ -210,11 +124,16 @@ export class McpRuntime {
     config: WorkerConfig,
     registry: { install(extension: Extension): void },
     workspaceRoot: string,
+    githubAuth: AuthProvider,
   ): Promise<McpRuntime> {
     const serverConfigs = parseMcpServerConfigs(config.mcpServersJson);
-    const runtime = new McpRuntime(config, registry, serverConfigs, workspaceRoot);
+    const runtime = new McpRuntime(config, registry, serverConfigs, workspaceRoot, githubAuth);
+    const { options } = runtime;
+    // GitHub discovery must wait for the gateway to attach the token channel.
     const initialized = await Promise.all([...serverConfigs].map(([name, server]) =>
-      createMcpServerExtension(name, server, runtime.options),
+      server === options.github?.server
+        ? serverHandle(name, server, options, { kind: "deferred" })
+        : createMcpServerExtension(name, server, options),
     ));
     try {
       for (const server of initialized) {
@@ -239,16 +158,10 @@ export class McpRuntime {
     }
   }
 
-  async startLogin(serverName: string): Promise<{
-    authorizationUrl?: string;
-    state?: string;
-    alreadyAuthorized: boolean;
-  }> {
+  async startLogin(serverName: string): Promise<McpLoginStart> {
     return this.withServerTransition(serverName, async (generation) => {
       const result = await startMcpOAuthLogin(
-        this.config,
-        serverName,
-        this.httpServerConfig(serverName),
+        this.workerOAuthClient(serverName),
         this.challenges.get(serverName),
       );
       this.challenges.delete(serverName);
@@ -265,9 +178,7 @@ export class McpRuntime {
   ): Promise<void> {
     await this.withServerTransition(serverName, async (generation) => {
       await completeMcpOAuthLogin(
-        this.config,
-        serverName,
-        this.httpServerConfig(serverName),
+        this.workerOAuthClient(serverName),
         { state, code, ...(iss ? { iss } : {}) },
       );
       await this.replaceServer(serverName, generation);
@@ -275,28 +186,21 @@ export class McpRuntime {
   }
 
   async cancelLogin(serverName: string, state: string): Promise<boolean> {
-    return this.withServerTransition(serverName, async (generation) => {
-      const cancelled = await cancelMcpOAuthLogin(
-        this.config,
-        serverName,
-        this.httpServerConfig(serverName),
-        state,
-      );
-      return cancelled;
-    });
+    return this.withServerTransition(serverName, () => cancelMcpOAuthLogin(this.workerOAuthClient(serverName).store, state));
   }
 
   async logout(serverName: string): Promise<{ wasConnected: boolean; cancelledLogin: boolean }> {
     return this.withServerTransition(serverName, async (generation) => {
-      const result = await logoutMcpOAuth(
-        this.config,
-        serverName,
-        this.httpServerConfig(serverName),
-      );
+      const result = await logoutMcpOAuth(this.workerOAuthClient(serverName).store);
       this.challenges.delete(serverName);
       await this.replaceServer(serverName, generation);
       return result;
     });
+  }
+
+  async reloadGitHub(): Promise<void> {
+    if (!this.options.github) return;
+    await this.withServerTransition("github", (generation) => this.replaceServer("github", generation));
   }
 
   async close(): Promise<void> {
@@ -337,12 +241,13 @@ export class McpRuntime {
     lifecycle.retryTimer.unref?.();
   }
 
-  private httpServerConfig(serverName: string): Extract<ValidMcpServerConfig, { kind: "http" }> {
-    const server = this.serverConfigs.get(serverName);
+  private workerOAuthClient(name: string): McpOAuthClient {
+    const server = this.serverConfigs.get(name);
     if (!server || server.kind !== "http") {
-      throw new Error(`MCP server "${serverName}" is not a configured Streamable HTTP server.`);
+      throw new Error(`MCP server "${name}" is not a configured Streamable HTTP server.`);
     }
-    return server;
+    if (server === this.options.github?.server) throw new Error("GitHub sign-in is managed by the gateway.");
+    return httpOAuthClient(this.config.dataDir, name, server.config, this.config.mcpOAuthRedirectUri);
   }
 
   private async withServerTransition<T>(
@@ -430,14 +335,23 @@ export class McpRuntime {
 
 export async function createMcpServerExtension(
   name: string,
-  server: import("../../shared/src/mcp-config.js").ValidMcpServerConfig,
+  server: ValidMcpServerConfig,
   options: McpExtensionOptions,
-) {
-  const { client, tools: mcpTools, error } = await discoverServer(name, server, options);
+): Promise<McpServerHandle> {
+  return serverHandle(name, server, options, await discoverServer(name, server, options));
+}
+
+function serverHandle(
+  name: string,
+  server: ValidMcpServerConfig,
+  options: McpExtensionOptions,
+  discovery: McpDiscovery | { kind: "deferred" },
+): McpServerHandle {
+  const client = discovery.kind === "connected" ? discovery.client : undefined;
   if (client) client.onClose(() => options.onConnectionClosed?.(name, client));
   const names = new Set<string>();
-  const tools = client && mcpTools
-    ? mcpTools.flatMap((mcpTool) => {
+  const tools = discovery.kind === "connected"
+    ? discovery.tools.flatMap((mcpTool) => {
         const toolName = stableToolName(name, mcpTool.name);
         if (names.has(toolName)) {
           console.warn(`MCP server "${name}" returned an indistinguishable tool "${mcpTool.name}"; skipping it.`);
@@ -446,7 +360,7 @@ export async function createMcpServerExtension(
         names.add(toolName);
         return [
           createTool(
-            client,
+            discovery.client,
             name,
             mcpTool,
             toolName,
@@ -461,8 +375,9 @@ export async function createMcpServerExtension(
   return {
     name,
     ...(client ? { client } : {}),
-    ...(error === undefined ? {} : { error }),
-    retryable: !(error instanceof McpOAuthAuthorizationRequiredError),
+    ...(discovery.kind === "failed" ? { error: discovery.error } : {}),
+    retryable: discovery.kind === "connected" ||
+      (discovery.kind === "failed" && !(discovery.error instanceof McpOAuthAuthorizationRequiredError)),
     extension: defineExtension({
       name: `tandoor-mcp-${name}`,
       namespace: {
@@ -484,9 +399,9 @@ function failureMessage(error: unknown): string {
 
 async function discoverServer(
   name: string,
-  server: import("../../shared/src/mcp-config.js").ValidMcpServerConfig,
+  server: ValidMcpServerConfig,
   options: McpExtensionOptions,
-): Promise<{ client?: McpClient; tools?: Tool[]; error?: unknown }> {
+): Promise<McpDiscovery> {
   const deadline = Date.now() + MCP_STARTUP_TIMEOUT_MS;
   let lastError: unknown;
 
@@ -502,15 +417,7 @@ async function discoverServer(
       version: "1.0.0",
       requestTimeoutMs: (server.config.timeout ?? DEFAULT_MCP_TOOL_TIMEOUT_SECONDS) * 1000,
     });
-    const store = server.kind === "http"
-      ? new FileMcpOAuthStore(mcpOAuthStorePath(options.dataDir, name, server.config.url))
-      : undefined;
-    const transport = createTransport(
-      server,
-      store,
-      options.oauthRedirectUri,
-      (challenge) => options.onChallenge?.(name, challenge),
-    );
+    const transport = createTransport(name, server, options);
     const controller = new AbortController();
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const discovery = (async () => {
@@ -529,7 +436,7 @@ async function discoverServer(
           }, attemptTimeoutMs);
         }),
       ]);
-      return { client, tools: mcpTools };
+      return { kind: "connected", client, tools: mcpTools };
     } catch (error) {
       lastError = error;
       controller.abort(error);
@@ -543,7 +450,7 @@ async function discoverServer(
     }
   }
 
-  return { error: lastError ?? new Error(`MCP server "${name}" did not connect before the startup deadline.`) };
+  return { kind: "failed", error: lastError ?? new Error(`MCP server "${name}" did not connect before the startup deadline.`) };
 }
 
 function stableToolName(server: string, tool: string): string {
@@ -553,10 +460,9 @@ function stableToolName(server: string, tool: string): string {
 }
 
 function createTransport(
-  server: import("../../shared/src/mcp-config.js").ValidMcpServerConfig,
-  store: FileMcpOAuthStore | undefined,
-  oauthRedirectUri: string,
-  onChallenge: (challenge: OAuthChallenge) => void,
+  name: string,
+  server: ValidMcpServerConfig,
+  options: McpExtensionOptions,
 ): McpTransport {
   if (server.kind === "stdio") {
     const config: McpStdioServerConfig = server.config;
@@ -570,21 +476,19 @@ function createTransport(
       inheritEnv: false,
     });
   }
-  const config: McpHttpServerConfig = server.config;
-  const oauth = config.oauth ?? {};
-  const authProvider = store
-    ? createMcpAuthProvider({
-        serverUrl: config.url,
-        store,
-        settings: () => oauthSettings(oauth),
-        clientName: "Tandoor",
-        redirectUrl: oauthRedirectUri,
-        onChallenge,
-      })
-    : undefined;
+  const config = server.config;
+  if (server === options.github?.server) {
+    return new StreamableHttpTransport({ url: config.url, authProvider: options.github.authProvider });
+  }
+  const oauth = httpOAuthClient(options.dataDir, name, config, options.oauthRedirectUri);
+  const authProvider = createMcpAuthProvider({
+    ...oauth,
+    settings: () => oauth.settings,
+    onChallenge: (challenge) => options.onChallenge?.(name, challenge),
+  });
   return new StreamableHttpTransport({
     url: config.url,
-    ...(authProvider ? { authProvider } : {}),
+    authProvider,
   });
 }
 

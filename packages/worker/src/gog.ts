@@ -2,10 +2,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { join } from "node:path";
 import { defineExtension, section } from "@earendil-works/pi-durable";
-import type { IntegrationAdapter } from "./integrations.js";
 
 const execFileAsync = promisify(execFile);
-const GOG_TIMEOUT_MS = 120_000;
 const GOOGLE_AUTH_TIMEOUT_MS = 60_000;
 const GOOGLE_OAUTH_CLIENT_NAME = "tandoor-web";
 
@@ -24,12 +22,6 @@ export const GogAgentGuidance = defineExtension({
   sections: [section("google_workspace", () => GOOGLE_WORKSPACE_INSTRUCTIONS)],
 });
 
-export interface GogCommandResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}
-
 export interface GogExecutionOptions {
   workspace: string;
   keyringPassword: string;
@@ -37,18 +29,6 @@ export interface GogExecutionOptions {
 
 export interface GoogleOAuthStartResult {
   authUrl: string;
-}
-
-function assertCommandArgs(args: string[]): void {
-  if (args.length === 0) throw new Error("Provide a gog command, for example `gmail search is:unread`.");
-  if (args.some((arg) => arg.includes("\0"))) throw new Error("gog arguments must not contain NUL characters.");
-  if (
-    args[0] === "auth" &&
-    args[1] === "tokens" &&
-    args[2] === "export"
-  ) {
-    throw new Error("Exporting OAuth tokens is disabled.");
-  }
 }
 
 function sanitizeGogOutput(value: string): string {
@@ -76,14 +56,14 @@ export function sanitizeGoogleAuthDiagnostic(value: string): string {
 
 export function validateGoogleEmail(value: string): string {
   const email = value.trim();
-  if (
-    email.length > 320 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-    email.includes("\0")
-  ) {
+  if (!isGoogleEmail(email)) {
     throw new Error("Send a valid Google account email address.");
   }
   return email;
+}
+
+function isGoogleEmail(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 320 && /^[^\s@\0]+@[^\s@\0]+\.[^\s@\0]+$/.test(value);
 }
 
 export function validateGoogleCallbackUrl(value: string): string {
@@ -258,73 +238,39 @@ export async function completeGoogleOAuthLogin(
   }
 }
 
-export async function executeGogCommand(
-  args: string[],
-  options: GogExecutionOptions,
-  signal?: AbortSignal,
-): Promise<GogCommandResult> {
-  assertCommandArgs(args);
-  const commandArgs = ["--no-input", "--json", "--wrap-untrusted", ...args];
-  const env = gogEnvironment(options);
-
-  try {
-    const result = await execFileAsync("gog", commandArgs, {
-      cwd: options.workspace,
-      env,
-      encoding: "utf8",
-      timeout: GOG_TIMEOUT_MS,
-      maxBuffer: 4 * 1024 * 1024,
-      ...(signal === undefined ? {} : { signal }),
-    });
-    return {
-      exitCode: 0,
-      stdout: sanitizeGogOutput(result.stdout),
-      stderr: sanitizeGogOutput(result.stderr),
-    };
-  } catch (error) {
-    if (signal?.aborted) {
-      throw signal.reason instanceof Error ? signal.reason : new Error("Google request cancelled.");
-    }
-    const failure = error as NodeJS.ErrnoException & {
-      stdout?: string;
-      stderr?: string;
-      killed?: boolean;
-    };
-    if (failure.code === "ENOENT") {
-      throw new Error("The gog executable is missing from this worker. Rebuild the worker image and try again.");
-    }
-    if (failure.stdout !== undefined || failure.stderr !== undefined || failure.killed) {
-      return {
-        exitCode: typeof failure.code === "number" ? failure.code : 1,
-        stdout: sanitizeGogOutput(failure.stdout ?? ""),
-        stderr: sanitizeGogOutput(failure.stderr ?? failure.message),
-      };
-    }
-    throw error;
-  }
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-export function createGogIntegrationAdapter(options: GogExecutionOptions): IntegrationAdapter {
-  return {
-    id: "gog",
-    async execute(operation, payload, signal) {
-      if (operation !== "command") throw new Error(`Unsupported gog operation: ${operation}`);
-      if (
-        !isRecord(payload) ||
-        !Array.isArray(payload.args) ||
-        !payload.args.every((arg) => typeof arg === "string")
-      ) {
-        throw new Error("The gog command payload is invalid.");
-      }
-      return executeGogCommand(
-        payload.args,
-        options,
-        signal,
-      );
-    },
-  };
+export async function listGoogleAccounts(options: GogExecutionOptions): Promise<string[]> {
+  const stdout = await runGoogleAuthCommand(
+    ["--wrap-untrusted", "--client", GOOGLE_OAUTH_CLIENT_NAME, "auth", "list"],
+    options,
+  );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new Error("Google returned an invalid account list.");
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.accounts)) {
+    throw new Error("Google returned an invalid account list.");
+  }
+
+  const accounts: unknown[] = parsed.accounts;
+  const emails = new Map<string, string>();
+  for (const account of accounts) {
+    if (!isRecord(account) || !isGoogleEmail(account.email)) continue;
+    if (typeof account.client === "string" && account.client && account.client !== GOOGLE_OAUTH_CLIENT_NAME) continue;
+    if (typeof account.auth === "string" && account.auth && account.auth !== "oauth") continue;
+    emails.set(account.email.toLowerCase(), account.email);
+  }
+  return [...emails.values()];
+}
+
+export async function disconnectGoogleAccount(email: string, options: GogExecutionOptions): Promise<void> {
+  await runGoogleAuthCommand(
+    ["--wrap-untrusted", "-y", "--client", GOOGLE_OAUTH_CLIENT_NAME, "auth", "remove", "--", validateGoogleEmail(email)],
+    options,
+  );
 }

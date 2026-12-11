@@ -12,13 +12,15 @@ service Worker {
   rpc StartGoogleLogin(GoogleLoginStartRequest) returns (GoogleLoginStartResponse);
   rpc CompleteGoogleLogin(GoogleLoginCompleteRequest) returns (GoogleLoginCompleteResponse);
   rpc CancelGoogleLogin(GoogleLoginSessionRequest) returns (GoogleLoginCancelResponse);
+  rpc ListGoogleAccounts(GoogleAccountsListRequest) returns (GoogleAccountsListResponse);
+  rpc DisconnectGoogleAccount(GoogleAccountDisconnectRequest) returns (Acknowledgement);
   rpc StartMcpLogin(McpLoginStartRequest) returns (McpLoginStartResponse);
   rpc CompleteMcpLogin(McpLoginCompleteRequest) returns (McpLoginCompleteResponse);
   rpc CancelMcpLogin(McpLoginCancelRequest) returns (McpLoginCancelResponse);
   rpc LogoutMcp(McpLogoutRequest) returns (McpLogoutResponse);
+  rpc ReloadGitHubMcp(ReloadGitHubMcpRequest) returns (Acknowledgement);
   rpc WatchIntegrationRequests(IntegrationRequestSubscription) returns (stream IntegrationRequest);
   rpc ResolveIntegrationRequest(IntegrationRequestResolution) returns (Acknowledgement);
-  rpc ExecuteIntegration(ExecuteIntegrationRequest) returns (ExecuteIntegrationResponse);
 }
 
 message HealthRequest {}
@@ -132,6 +134,18 @@ message GoogleLoginSessionRequest {
   string session_id = 1;
 }
 
+message GoogleAccountsListRequest {}
+
+message GoogleAccountsListResponse {
+  bool accepted = 1;
+  string error = 2;
+  repeated string emails = 3;
+}
+
+message GoogleAccountDisconnectRequest {
+  string email = 1;
+}
+
 message McpLoginStartRequest {
   string server_name = 1;
 }
@@ -178,6 +192,8 @@ message McpLogoutRequest {
   string server_name = 1;
 }
 
+message ReloadGitHubMcpRequest {}
+
 message McpLogoutResponse {
   bool accepted = 1;
   string error = 2;
@@ -213,18 +229,6 @@ message IntegrationRequestResolution {
   bool accepted = 2;
   string error = 3;
   string payload_json = 4;
-}
-
-message ExecuteIntegrationRequest {
-  string integration_id = 1;
-  string operation = 2;
-  string payload_json = 3;
-}
-
-message ExecuteIntegrationResponse {
-  bool accepted = 1;
-  string error = 2;
-  string payload_json = 3;
 }
 
 message Started {}

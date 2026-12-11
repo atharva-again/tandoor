@@ -3,18 +3,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { lock } from "proper-lockfile";
-import type { McpOAuthServerStore, McpOAuthState } from "@earendil-works/pi-mcp/oauth";
+import type { McpOAuthServerStore, McpOAuthState, McpSignInRedirect, OAuthClientInformationFull } from "@earendil-works/pi-mcp/oauth";
 
 const heldRefreshLocks = new AsyncLocalStorage<ReadonlySet<string>>();
 
 export interface PendingMcpAuthorization {
-  authorization: {
-    kind: "redirect";
-    authorizationUrl: string;
-    redirectUrl: string;
-    state: string;
-    scope?: string;
-  };
+  authorization: McpSignInRedirect;
   expiresAt: number;
 }
 
@@ -23,18 +17,27 @@ export class FileMcpOAuthStore implements McpOAuthServerStore {
   private readonly lockPath: string;
   private readonly signInLockPath: string;
 
-  constructor(private readonly path: string) {
+  constructor(
+    private readonly path: string,
+    private readonly configuredClient?: { serverUrl: string; information: OAuthClientInformationFull },
+  ) {
     this.pendingPath = `${path}.pending`;
     this.lockPath = `${path}.lock`;
     this.signInLockPath = `${path}.signin.lock`;
   }
 
   async load(): Promise<McpOAuthState | undefined> {
-    return this.read<McpOAuthState>(this.path);
+    const state = await this.read<McpOAuthState>(this.path);
+    if (!this.configuredClient) return state;
+    const { serverUrl, information } = this.configuredClient;
+    return { ...(state?.serverUrl === serverUrl ? state : { serverUrl }), clientInformation: information };
   }
 
-  async save(state: McpOAuthState): Promise<void> {
-    await this.write(this.path, state);
+  save(state: McpOAuthState): Promise<void> {
+    if (!this.configuredClient) return this.write(this.path, state);
+    // The deployment's OAuth client secret must not be copied into per-user OAuth state.
+    const { clientInformation: _clientInformation, ...userState } = state;
+    return this.write(this.path, userState);
   }
 
   async withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {

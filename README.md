@@ -213,6 +213,42 @@ are stored in that user's worker volume. Use
 to disconnect Tandoor's local credentials. This does not revoke the grant at
 Metakip; remove Tandoor from Metakip's connected apps to revoke it there.
 
+### GitHub MCP
+
+To enable `/login_github` and `/logout_github`, register a
+[GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
+or [GitHub App](https://github.com/github/github-mcp-server/blob/main/docs/host-integration.md#oauth-support-on-github).
+Set its authorization callback URL to the gateway's `TANDOOR_MCP_OAUTH_REDIRECT_URI`
+(the public HTTPS URL ending in `/oauth/mcp/callback`). Generate a client secret
+and configure the official hosted server in `TANDOOR_MCP_SERVERS_JSON`:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "oauth": {
+        "clientId": "YOUR_CLIENT_ID",
+        "clientSecret": "YOUR_CLIENT_SECRET"
+      }
+    }
+  }
+}
+```
+
+Keep the secret in the gateway's private environment, not in source control or
+Telegram. The gateway handles GitHub sign-in and token renewal; each worker
+receives only its own user's GitHub access token. Without `oauth.scope`, Tandoor
+requests all OAuth scopes advertised by the hosted MCP server; GitHub users can
+grant less. Set `oauth.scope` only if you want to request a narrower set. GitHub
+Apps get access from their
+configured permissions and installations. Restart the gateway after
+configuring it, then use `/login_github` in a private chat. `/logout_github`
+also cancels pending sign-in and removes the user's saved GitHub tokens from
+Tandoor; revoke the authorization in GitHub settings to remove the grant there.
+
+### Additional MCP Servers
+
 Additional MCP servers can be configured by the Tandoor operator using the
 common client configuration shape with a top-level `mcpServers` object. For
 example:
@@ -228,10 +264,9 @@ example:
 }
 ```
 
-Metakip OAuth tokens are stored in that user's worker data directory. Manage
-Metakip sign-in with `/login_metakip`, `/cancel_login_metakip`, and
-`/logout_metakip`. Additional servers are configured by the operator and do not
-have Telegram sign-in commands. Servers can use dynamic client registration or
+GitHub OAuth tokens are stored per user in the gateway data directory. Other MCP
+OAuth tokens are stored in each user's worker data directory. Only Metakip and
+GitHub have Telegram sign-in commands. Servers can use dynamic client registration or
 a configured `oauth.clientId`; optional OAuth client settings belong in that
 server's `oauth` object. Client ID Metadata Documents are not supported yet.
 Set `TANDOOR_MCP_OAUTH_REDIRECT_URI` if the default callback URL or host

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { FIXED_THINKING_LEVEL, type TandoorConfig } from "../../shared/src/config.js";
 import { createWorkerClient, WORKER_PROTOCOL_VERSION, type HealthResponse, type WorkerClient } from "../../shared/src/grpc.js";
+import { workerMcpServersJson } from "../../shared/src/mcp-config.js";
 import { scopeSlug, type WorkerScope } from "../../shared/src/scope.js";
 import { unary } from "./worker-client.js";
 import { Podman } from "./podman.js";
@@ -27,11 +28,13 @@ export class PodmanWorkerManager {
   private readonly metadataDir: string;
   private readonly scopesDir: string;
   private readonly podman: Podman;
+  private readonly workerMcpConfig: string | undefined;
   private readonly voiceServices: Record<VoiceServiceKind, PodmanVoiceService>;
   private sharedAuthSeed?: Promise<void>;
   private closed = false;
 
   constructor(private readonly config: TandoorConfig) {
+    this.workerMcpConfig = workerMcpServersJson(config.mcpServersJson);
     this.metadataDir = join(config.dataDir, "gateway", "scopes");
     this.scopesDir = join(config.dataDir, "scopes");
     this.podman = new Podman(config.podman);
@@ -41,7 +44,7 @@ export class PodmanWorkerManager {
     };
   }
 
-  async startKnownWorkers(onWorker: (scope: WorkerScope, worker: WorkerClient) => void): Promise<void> {
+  async startKnownWorkers(onWorker: (scope: WorkerScope, worker: WorkerClient) => Promise<void>): Promise<void> {
     await mkdir(this.metadataDir, { recursive: true, mode: 0o700 });
     const files = (await readdir(this.metadataDir)).filter((name) => name.endsWith(".json"));
     await Promise.all(files.map(async (file) => {
@@ -50,7 +53,7 @@ export class PodmanWorkerManager {
         const record = await this.readRecord(join(this.metadataDir, file));
         if (!record || !this.config.allowedUserIds.has(record.scope.id)) return;
         const worker = await this.get(record.scope);
-        if (!this.closed) onWorker(record.scope, worker);
+        if (!this.closed) await onWorker(record.scope, worker);
       } catch (error) {
         if (!this.closed) console.warn(`Could not warm up worker ${file}:`, error);
       }
@@ -127,7 +130,7 @@ export class PodmanWorkerManager {
           FIXED_THINKING_LEVEL,
           "shared-openai-auth-v1",
           Boolean(this.config.contextDevApiKey),
-          this.config.mcpServersJson ?? "",
+          this.workerMcpConfig ?? "",
           this.config.mcpOAuthRedirectUri,
           this.config.googleOAuthClientFile ?? "",
           webOAuthClientHash,
@@ -144,12 +147,7 @@ export class PodmanWorkerManager {
     await this.ensureSharedCodexCredential(sharedAuthDir);
     await mkdir(join(scopeDir, "workspace"), { recursive: true, mode: 0o700 });
     const secretsPath = join(this.metadataDir, `${slug}.env`);
-    await this.writeSecrets(
-      secretsPath,
-      record.authToken,
-      record.gogKeyringPassword,
-      this.config.mcpServersJson,
-    );
+    await this.writeSecrets(secretsPath, record);
 
     const containerName = `${this.config.workerContainerPrefix}-${slug}`;
     const exists = await this.podman.exists(containerName);
@@ -248,17 +246,12 @@ export class PodmanWorkerManager {
     return client;
   }
 
-  private async writeSecrets(
-    path: string,
-    authToken: string,
-    gogKeyringPassword: string,
-    mcpServersJson?: string,
-  ): Promise<void> {
+  private async writeSecrets(path: string, { authToken, gogKeyringPassword }: ScopeRecord): Promise<void> {
     const values = [
       `TANDOOR_WORKER_AUTH_TOKEN=${authToken}`,
       `TANDOOR_GOG_KEYRING_PASSWORD=${gogKeyringPassword}`,
-      ...(mcpServersJson
-        ? [`TANDOOR_MCP_SERVERS_JSON_B64=${Buffer.from(mcpServersJson).toString("base64")}`]
+      ...(this.workerMcpConfig
+        ? [`TANDOOR_MCP_SERVERS_JSON_B64=${Buffer.from(this.workerMcpConfig).toString("base64")}`]
         : []),
     ];
     const temporary = `${path}.${process.pid}.tmp`;
