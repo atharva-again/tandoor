@@ -26,7 +26,15 @@ export const TELEGRAM_COMMANDS = [
   { command: "cancel_login_metakip", description: "Cancel Metakip Sign-In" },
   { command: "login_github", description: "Connect A GitHub Account" },
   { command: "logout_github", description: "Disconnect A GitHub Account" },
+  { command: "login_cloudflare", description: "Connect A Cloudflare Account" },
+  { command: "logout_cloudflare", description: "Disconnect A Cloudflare Account" },
 ];
+
+const MCP_DISCONNECT_MESSAGES: Record<McpSignInService, string> = {
+  github: "GitHub is disconnected from Tandoor. To revoke the grant on GitHub too, remove the app in your GitHub settings.",
+  metakip: "Metakip is disconnected. To remove Tandoor’s access completely, remove it from your connected apps in Metakip.",
+  cloudflare: "Cloudflare is disconnected from Tandoor. To revoke the grant on Cloudflare too, go to Manage OAuth authorizations in your Cloudflare dashboard profile.",
+};
 
 export class TelegramCommands {
   constructor(private readonly options: {
@@ -75,18 +83,15 @@ export class TelegramCommands {
       const label = MCP_SIGN_IN_NAMES[service];
       runMcpTask(`Disconnecting ${label}…`, async (announce) => {
         const { wasConnected, cancelledLogin } = await mcpAuth.logout(identity, service, announce);
-        const disconnected = service === "github"
-          ? "GitHub is disconnected from Tandoor. To revoke the grant on GitHub too, remove the app in your GitHub settings."
-          : "Metakip is disconnected. To remove Tandoor’s access completely, remove it from your connected apps in Metakip.";
         await ui.bot.api.sendMessage(identity.chatId, wasConnected
-          ? disconnected
+          ? MCP_DISCONNECT_MESSAGES[service]
           : cancelledLogin
             ? `${label} sign-in cancelled; it was not connected.`
             : `${label} was not connected to Tandoor.`);
       });
     };
     const handlers: Record<string, () => void | Promise<void>> = {
-      start: () => reply("Hi! I’m Tandoor, your AI assistant in Telegram. Send a question, file, image, or a task to schedule.\n\nConnect Google Workspace with /login_google, Metakip with /login_metakip, or GitHub with /login_github. Use /help for commands."),
+      start: () => reply("Hi! I’m Tandoor, your AI assistant in Telegram. Send a question, file, image, or a task to schedule.\n\nConnect Google Workspace with /login_google, Metakip with /login_metakip, GitHub with /login_github, or Cloudflare with /login_cloudflare. Use /help for commands."),
       help: () => reply(["Send Tandoor a private message to chat.", "", ...TELEGRAM_COMMANDS.map((item) => `/${item.command}: ${item.description}`)].join("\n")),
       scheduled: async () => reply(await scheduling.command(workerScope(identity), identity, args)),
       login_google: async () => {
@@ -109,6 +114,8 @@ export class TelegramCommands {
       },
       login_github: () => loginMcp("github"),
       logout_github: () => logoutMcp("github"),
+      login_cloudflare: () => loginMcp("cloudflare"),
+      logout_cloudflare: () => logoutMcp("cloudflare"),
       cancel_google_login: () => reply("No Google sign-in is waiting for input. Use /login_google to connect Google."),
     };
     const actions: Record<string, ConversationAction> = { new: "reset", compact: "compact", abort: "abort", session: "session" };

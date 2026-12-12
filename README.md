@@ -202,7 +202,7 @@ Optional:
 - `TANDOOR_GOOGLE_OAUTH_REDIRECT_URI` (Google callback URI; defaults to the `auth.tandoor.atharvaverma.com` callback above)
 - `TANDOOR_GOOGLE_OAUTH_CALLBACK_PORT` (gateway's loopback callback listener; defaults to `8787`)
 - `TANDOOR_CONTEXT_DEV_API_KEY` (optional; enables `web_search` and `web_fetch` with one gateway-owned key shared across scopes)
-- `TANDOOR_MCP_SERVERS_JSON` (optional additional MCP server configuration; Metakip is built in)
+- `TANDOOR_MCP_SERVERS_JSON` (optional additional MCP server configuration; Metakip and Cloudflare are built in)
 - `TANDOOR_MCP_OAUTH_REDIRECT_URI` (optional public HTTPS callback; defaults to the Google callback host with the MCP callback path)
 
 Metakip is built in at `https://mcp.metakip.com/mcp`; connect your account in a
@@ -247,6 +247,28 @@ configuring it, then use `/login_github` in a private chat. `/logout_github`
 also cancels pending sign-in and removes the user's saved GitHub tokens from
 Tandoor; revoke the authorization in GitHub settings to remove the grant there.
 
+### Cloudflare MCP
+
+Use `/login_cloudflare` in a private chat to connect to the official
+[Cloudflare API MCP server](https://mcp.cloudflare.com/mcp). Like Metakip,
+Cloudflare uses dynamic OAuth client registration and the existing public
+`/oauth/mcp/callback` route. No client ID, client secret, API token, or `cf` CLI
+is required. On Cloudflare’s consent screen, select **Full access** for the
+widest tool coverage, or choose fewer permissions. Cloudflare requires you to
+select write access yourself; Tandoor cannot preselect it. If a tool call asks
+for more scope, run `/login_cloudflare` again to approve it, then retry the task. Closing the
+consent page does not clear the permission request.
+
+Tokens are stored in that user's worker volume. Workers without saved Cloudflare
+tokens don't contact the MCP server at startup. `/logout_cloudflare` removes
+the saved tokens from Tandoor and cancels any pending Cloudflare sign-in. It
+does not revoke the grant at Cloudflare; use
+[Manage OAuth authorizations](https://dash.cloudflare.com/?to=/profile/access-management/authorization)
+to revoke it there. To disable the integration, set
+`"cloudflare": {"url": "https://mcp.cloudflare.com/mcp", "enabled": false}`
+inside `mcpServers` in `TANDOOR_MCP_SERVERS_JSON`. The name `cloudflare` is
+reserved for the official endpoint; use a different name for a custom server.
+
 ### Additional MCP Servers
 
 Additional MCP servers can be configured by the Tandoor operator using the
@@ -265,8 +287,8 @@ example:
 ```
 
 GitHub OAuth tokens are stored per user in the gateway data directory. Other MCP
-OAuth tokens are stored in each user's worker data directory. Only Metakip and
-GitHub have Telegram sign-in commands. Servers can use dynamic client registration or
+OAuth tokens are stored in each user's worker data directory. Metakip, GitHub,
+and Cloudflare have Telegram sign-in commands. Servers can use dynamic client registration or
 a configured `oauth.clientId`; optional OAuth client settings belong in that
 server's `oauth` object. Client ID Metadata Documents are not supported yet.
 Set `TANDOOR_MCP_OAUTH_REDIRECT_URI` if the default callback URL or host

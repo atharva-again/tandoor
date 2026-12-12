@@ -1,5 +1,6 @@
 import type { McpLoginStart } from "../../shared/src/mcp-oauth-login.js";
 import type { WorkerClient } from "../../shared/src/grpc.js";
+import type { McpSignInService } from "../../shared/src/mcp-config.js";
 import { unary } from "./worker-client.js";
 
 export interface McpLoginBackend {
@@ -16,8 +17,10 @@ export interface McpLoginBackend {
 }
 
 /** Translate worker RPC responses at the boundary, not in the Telegram flow. */
-export function metakipLoginBackend(worker: WorkerClient): McpLoginBackend {
-  const serverName = "metakip";
+export function workerMcpLoginBackend(
+  worker: WorkerClient,
+  serverName: Exclude<McpSignInService, "github">,
+): McpLoginBackend {
   return {
     async start() {
       const result = await unary(worker, "startMcpLogin", { serverName });

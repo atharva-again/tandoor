@@ -99,7 +99,7 @@ function isMcpServerClosed(lifecycle: McpServerLifecycle): boolean {
  */
 export class McpRuntime {
   private readonly servers = new Map<string, McpServerLifecycle>();
-  private readonly challenges = new Map<string, OAuthChallenge>();
+  private readonly challenges = new Map<string, { challenge: OAuthChallenge; loginState?: string }>();
   private readonly options: McpExtensionOptions;
 
   private constructor(
@@ -115,7 +115,12 @@ export class McpRuntime {
       workspaceRoot,
       ...(githubServer ? { github: { server: githubServer, authProvider: githubAuth } } : {}),
       oauthRedirectUri: config.mcpOAuthRedirectUri,
-      onChallenge: (name, challenge) => this.challenges.set(name, challenge),
+      onChallenge: (name, challenge) => {
+        // A generic 401 must not erase a pending request for additional permissions.
+        if (challenge.error === "insufficient_scope" || this.challenges.get(name)?.challenge.error !== "insufficient_scope") {
+          this.challenges.set(name, { challenge });
+        }
+      },
       onConnectionClosed: (name, client) => this.scheduleReconnect(name, client),
     };
   }
@@ -133,7 +138,7 @@ export class McpRuntime {
     const initialized = await Promise.all([...serverConfigs].map(([name, server]) =>
       server === options.github?.server
         ? serverHandle(name, server, options, { kind: "deferred" })
-        : createMcpServerExtension(name, server, options),
+        : runtime.openServer(name, server),
     ));
     try {
       for (const server of initialized) {
@@ -154,18 +159,21 @@ export class McpRuntime {
       return runtime;
     } catch (error) {
       await Promise.allSettled(initialized.map((server) => server.close()));
-      throw error;
+      throw new Error("Could not install worker MCP extensions.", { cause: error });
     }
   }
 
   async startLogin(serverName: string): Promise<McpLoginStart> {
     return this.withServerTransition(serverName, async (generation) => {
-      const result = await startMcpOAuthLogin(
-        this.workerOAuthClient(serverName),
-        this.challenges.get(serverName),
-      );
-      this.challenges.delete(serverName);
-      if (result.alreadyAuthorized) await this.replaceServer(serverName, generation);
+      const request = this.challenges.get(serverName);
+      const result = await startMcpOAuthLogin(this.workerOAuthClient(serverName), request?.challenge);
+      if (result.alreadyAuthorized) {
+        if (request) delete request.loginState;
+        await this.replaceServer(serverName, generation);
+      } else if (request) {
+        // Bind consent to the challenge it used, even if a newer challenge arrived during the await.
+        request.loginState = result.state;
+      }
       return result;
     });
   }
@@ -181,12 +189,18 @@ export class McpRuntime {
         this.workerOAuthClient(serverName),
         { state, code, ...(iss ? { iss } : {}) },
       );
+      if (this.challenges.get(serverName)?.loginState === state) this.challenges.delete(serverName);
       await this.replaceServer(serverName, generation);
     });
   }
 
   async cancelLogin(serverName: string, state: string): Promise<boolean> {
-    return this.withServerTransition(serverName, () => cancelMcpOAuthLogin(this.workerOAuthClient(serverName).store, state));
+    return this.withServerTransition(serverName, async () => {
+      const cancelled = await cancelMcpOAuthLogin(this.workerOAuthClient(serverName).store, state);
+      const request = this.challenges.get(serverName);
+      if (cancelled && request) delete request.loginState;
+      return cancelled;
+    });
   }
 
   async logout(serverName: string): Promise<{ wasConnected: boolean; cancelledLogin: boolean }> {
@@ -288,7 +302,7 @@ export class McpRuntime {
   private async replaceServer(serverName: string, generation: number): Promise<void> {
     const config = this.serverConfigs.get(serverName);
     if (!config) throw new Error(`MCP server "${serverName}" is not configured.`);
-    const next = await createMcpServerExtension(serverName, config, this.options);
+    const next = await this.openServer(serverName, config);
     const lifecycle = this.servers.get(serverName);
     if (!lifecycle || isMcpServerClosed(lifecycle)) {
       await next.close();
@@ -303,7 +317,7 @@ export class McpRuntime {
       this.registry.install(next.extension);
     } catch (error) {
       await next.close();
-      throw error;
+      throw new Error(`Could not replace the MCP extension for "${serverName}".`, { cause: error });
     }
     const previous = lifecycle.current;
     if (lifecycle.retryTimer) {
@@ -324,6 +338,23 @@ export class McpRuntime {
     }
   }
 
+  private async openServer(name: string, server: ValidMcpServerConfig): Promise<McpServerHandle> {
+    if (name === "cloudflare") {
+      let grant;
+      try {
+        grant = await this.workerOAuthClient(name).store.load();
+      } catch (error) {
+        // JSON parse errors may quote the credential file.
+        const failure = error instanceof SyntaxError ? new Error("Saved Cloudflare sign-in data is invalid.") : error;
+        return serverHandle(name, server, this.options, { kind: "failed", error: failure });
+      }
+      if (!grant?.tokens?.access_token) {
+        return serverHandle(name, server, this.options, { kind: "deferred" });
+      }
+    }
+    return serverHandle(name, server, this.options, await discoverServer(name, server, this.options));
+  }
+
   private logFailure(serverName: string, error: unknown): void {
     const lifecycle = this.servers.get(serverName);
     const message = failureMessage(error);
@@ -331,14 +362,6 @@ export class McpRuntime {
     lifecycle.lastFailure = message;
     console.warn(`MCP server "${serverName}" is unavailable; continuing without its tools:`, error);
   }
-}
-
-export async function createMcpServerExtension(
-  name: string,
-  server: ValidMcpServerConfig,
-  options: McpExtensionOptions,
-): Promise<McpServerHandle> {
-  return serverHandle(name, server, options, await discoverServer(name, server, options));
 }
 
 function serverHandle(

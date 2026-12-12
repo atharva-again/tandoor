@@ -7,7 +7,7 @@ import { MCP_OAUTH_OPEN_PATH } from "../../shared/src/config.js";
 import { MCP_SIGN_IN_NAMES, parseMcpServerConfigs, type McpSignInService } from "../../shared/src/mcp-config.js";
 import { MCP_LOGIN_TTL_MS } from "../../shared/src/mcp-oauth-login.js";
 import type { GitHubMcpAuth } from "./github-mcp-auth.js";
-import { metakipLoginBackend, type McpLoginBackend } from "./mcp-login-backend.js";
+import { workerMcpLoginBackend, type McpLoginBackend } from "./mcp-login-backend.js";
 
 interface ActiveMcpLogin {
   state: string;
@@ -79,9 +79,12 @@ export class TelegramMcpAuth {
         expiryTimer,
       });
       try {
+        const nextSteps = serverName === "cloudflare"
+          ? "Tap the button below. On Cloudflare’s consent screen, choose Full access for the widest coverage, or choose fewer permissions. Then return to Telegram."
+          : "Tap the button below, approve access, then return to Telegram.";
         await this.ui.bot.api.sendMessage(
           identity.chatId,
-          `Connect ${displayName} to your Tandoor account. Tap the button below, approve access, then return to Telegram.${copyLinkAvailable ? " If needed, use Copy Link and paste it into your browser." : ""}`,
+          `Connect ${displayName} to your Tandoor account. ${nextSteps}${copyLinkAvailable ? " If needed, use Copy Link and paste it into your browser." : ""}`,
           {
             reply_markup: {
               inline_keyboard: [
@@ -104,7 +107,7 @@ export class TelegramMcpAuth {
     return login?.authorizationUrl;
   }
 
-  serverNameForState(state: string): string | undefined {
+  serverNameForState(state: string): McpSignInService | undefined {
     return this.validLogin(state)?.serverName;
   }
 
@@ -216,15 +219,19 @@ export class TelegramMcpAuth {
   }
 
   private assertServer(serverName: McpSignInService): void {
-    if (serverName === "github") this.github.assertConfigured();
-    else if (this.servers.get(serverName)?.kind !== "http") {
+    if (serverName === "github") {
+      this.github.assertConfigured();
+      return;
+    }
+    const server = this.servers.get(serverName);
+    if (server?.kind !== "http") {
       throw new Error(`"${serverName}" is not a configured HTTP MCP server.`);
     }
   }
 
   private async loginBackend(scope: WorkerScope, serverName: McpSignInService): Promise<McpLoginBackend> {
     const worker = await this.connectWorker(scope);
-    return serverName === "github" ? this.github.loginBackend(scope, worker) : metakipLoginBackend(worker);
+    return serverName === "github" ? this.github.loginBackend(scope, worker) : workerMcpLoginBackend(worker, serverName);
   }
 
   private removeLogins(userId: number, serverName: McpSignInService): void {
