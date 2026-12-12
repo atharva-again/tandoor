@@ -7,12 +7,23 @@ import {
 export type ValidMcpServerConfig = Extract<McpServerConfigResult, { kind: "stdio" | "http" }>;
 export type HttpMcpServerConfig = Extract<ValidMcpServerConfig, { kind: "http" }>;
 
-export const MCP_SIGN_IN_NAMES = { metakip: "Metakip", github: "GitHub" } as const;
+export const MCP_SIGN_IN_NAMES = { metakip: "Metakip", github: "GitHub", cloudflare: "Cloudflare" } as const;
 export type McpSignInService = keyof typeof MCP_SIGN_IN_NAMES;
 
-const METAKIP_MCP_URL = "https://mcp.metakip.com/mcp";
-const METAKIP_OAUTH_SCOPE =
-  "offline_access pages:read pages:comment pages:write";
+const CLOUDFLARE_MCP_URL = "https://mcp.cloudflare.com/mcp";
+
+const BUILT_IN_MCP_SERVERS = {
+  metakip: {
+    type: "http",
+    url: "https://mcp.metakip.com/mcp",
+    oauth: { scope: "offline_access pages:read pages:comment pages:write" },
+  },
+  cloudflare: {
+    type: "http",
+    url: CLOUDFLARE_MCP_URL,
+    oauth: { scope: "offline_access user:read account:read" },
+  },
+};
 
 export function hostedGitHubServer(servers: ReadonlyMap<string, ValidMcpServerConfig>): HttpMcpServerConfig | undefined {
   const server = servers.get("github");
@@ -36,8 +47,8 @@ function readMcpEntries(raw: string | undefined): Record<string, unknown> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch {
-    throw new Error("TANDOOR_MCP_SERVERS_JSON must contain valid JSON.");
+  } catch (error) {
+    throw new Error("TANDOOR_MCP_SERVERS_JSON must contain valid JSON.", { cause: error });
   }
   if (!isRecord(parsed)) {
     throw new Error("TANDOOR_MCP_SERVERS_JSON must be an object with an mcpServers object.");
@@ -49,17 +60,7 @@ function readMcpEntries(raw: string | undefined): Record<string, unknown> {
 }
 
 export function parseMcpServerConfigs(raw: string | undefined): Map<string, ValidMcpServerConfig> {
-  let entries = readMcpEntries(raw);
-  if (!Object.hasOwn(entries, "metakip")) {
-    entries = {
-      ...entries,
-      metakip: {
-        type: "http",
-        url: METAKIP_MCP_URL,
-        oauth: { scope: METAKIP_OAUTH_SCOPE },
-      },
-    };
-  }
+  const entries = { ...BUILT_IN_MCP_SERVERS, ...readMcpEntries(raw) };
 
   const servers = new Map<string, ValidMcpServerConfig>();
   const namespaces = new Map<string, string>();
@@ -69,13 +70,11 @@ export function parseMcpServerConfigs(raw: string | undefined): Map<string, Vali
     }
     const result = validateMcpServerConfig(name, entry);
     if (result.kind === "invalid") throw new Error(result.error);
-    if (result.kind === "http") {
-      const url = new URL(result.config.url);
-      if (url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
-        throw new Error(
-          `MCP server "${name}": remote HTTP servers must use HTTPS; plain HTTP is allowed only on localhost.`,
-        );
-      }
+    const url = result.kind === "http" ? new URL(result.config.url) : undefined;
+    if (url?.protocol === "http:" && !isLoopbackHost(url.hostname)) {
+      throw new Error(
+        `MCP server "${name}": remote HTTP servers must use HTTPS; plain HTTP is allowed only on localhost.`,
+      );
     }
     if (result.kind === "stdio" && result.config.oauth !== undefined) {
       throw new Error(`MCP server "${name}": OAuth is supported only for Streamable HTTP servers.`);
@@ -87,6 +86,9 @@ export function parseMcpServerConfigs(raw: string | undefined): Map<string, Vali
       throw new Error(`MCP server "${name}": static HTTP headers are not supported; use OAuth instead.`);
     }
     if (result.config.enabled === false) continue;
+    if (name === "cloudflare" && url?.href !== CLOUDFLARE_MCP_URL) {
+      throw new Error(`MCP server "cloudflare" is reserved for ${CLOUDFLARE_MCP_URL}; use another name for custom servers.`);
+    }
     const namespace = mcpNamespace(name);
     const ambiguousWith = namespaces.get(namespace);
     if (ambiguousWith) {

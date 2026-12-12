@@ -10,13 +10,32 @@ import {
   MCP_OAUTH_COMPLETE_PATH,
   MCP_OAUTH_OPEN_PATH,
 } from "../../shared/src/config.js";
-import { MCP_SIGN_IN_NAMES } from "../../shared/src/mcp-config.js";
+import { MCP_SIGN_IN_NAMES, type McpSignInService } from "../../shared/src/mcp-config.js";
 
 const GOOGLE_OAUTH_OPEN_PATH = "/oauth/google/open";
 const GOOGLE_OAUTH_LOGO_PATH = "/assets/tandoor-logo.png";
 const GOOGLE_OAUTH_SAD_LOGO_PATH = "/assets/tandoor-logo-sad-v2.png";
-const METAKIP_LOGO_PATH = "/assets/metakip-logo.svg";
-const GITHUB_LOGO_PATH = "/assets/github-logo.svg";
+const MCP_PARTNER_LOGOS = {
+  metakip: "metakip-logo.svg",
+  github: "github-logo.svg",
+  cloudflare: "cloudflare-logo.svg",
+} satisfies Record<McpSignInService, string>;
+
+function isMcpSignInService(service: string | null): service is McpSignInService {
+  return service !== null && Object.hasOwn(MCP_PARTNER_LOGOS, service);
+}
+
+type OAuthAssetRoute = {
+  kind: "asset";
+  asset: URL;
+  contentType: string;
+  cacheControl?: string;
+};
+
+type OAuthRequestRoute = OAuthAssetRoute | {
+  kind: "google" | "mcp";
+  action: "open" | "callback" | "complete";
+};
 
 function brandAsset(filename: string): URL {
   const source = new URL(`../../brand/assets/${filename}`, import.meta.url);
@@ -24,41 +43,18 @@ function brandAsset(filename: string): URL {
   return [source, compiled].find((asset) => existsSync(fileURLToPath(asset))) ?? source;
 }
 
-type OAuthRequestRoute =
-  | "google-open"
-  | "google-callback"
-  | "google-complete"
-  | "mcp-open"
-  | "mcp-callback"
-  | "mcp-complete"
-  | "google-logo"
-  | "google-sad-logo"
-  | "metakip-logo"
-  | "github-logo";
-
-const LOGOS = new Map<OAuthRequestRoute, { asset: URL; contentType: string; cacheControl?: string }>([
-  ["google-logo", { asset: brandAsset("tandoor-logo.png"), contentType: "image/png" }],
-  ["google-sad-logo", { asset: brandAsset("tandoor-logo-sad.png"), contentType: "image/png", cacheControl: "no-store" }],
-  ["metakip-logo", { asset: brandAsset("metakip-logo.svg"), contentType: "image/svg+xml" }],
-  ["github-logo", { asset: brandAsset("github-logo.svg"), contentType: "image/svg+xml" }],
-]);
-
 const OAUTH_ROUTES = new Map<string, OAuthRequestRoute>([
-  [GOOGLE_OAUTH_OPEN_PATH, "google-open"],
-  [GOOGLE_OAUTH_CALLBACK_PATH, "google-callback"],
-  [GOOGLE_OAUTH_COMPLETE_PATH, "google-complete"],
-  [MCP_OAUTH_OPEN_PATH, "mcp-open"],
-  [MCP_OAUTH_CALLBACK_PATH, "mcp-callback"],
-  [MCP_OAUTH_COMPLETE_PATH, "mcp-complete"],
-  [GOOGLE_OAUTH_LOGO_PATH, "google-logo"],
-  [GOOGLE_OAUTH_SAD_LOGO_PATH, "google-sad-logo"],
-  [METAKIP_LOGO_PATH, "metakip-logo"],
-  [GITHUB_LOGO_PATH, "github-logo"],
+  [GOOGLE_OAUTH_OPEN_PATH, { kind: "google", action: "open" }],
+  [GOOGLE_OAUTH_CALLBACK_PATH, { kind: "google", action: "callback" }],
+  [GOOGLE_OAUTH_COMPLETE_PATH, { kind: "google", action: "complete" }],
+  [MCP_OAUTH_OPEN_PATH, { kind: "mcp", action: "open" }],
+  [MCP_OAUTH_CALLBACK_PATH, { kind: "mcp", action: "callback" }],
+  [MCP_OAUTH_COMPLETE_PATH, { kind: "mcp", action: "complete" }],
+  [GOOGLE_OAUTH_LOGO_PATH, { kind: "asset", asset: brandAsset("tandoor-logo.png"), contentType: "image/png" }],
+  [GOOGLE_OAUTH_SAD_LOGO_PATH, { kind: "asset", asset: brandAsset("tandoor-logo-sad.png"), contentType: "image/png", cacheControl: "no-store" }],
 ]);
-
-function routeProvider(route: OAuthRequestRoute): "google" | "mcp" | "asset" {
-  if (LOGOS.has(route)) return "asset";
-  return route.startsWith("mcp-") ? "mcp" : "google";
+for (const filename of Object.values(MCP_PARTNER_LOGOS)) {
+  OAUTH_ROUTES.set(`/assets/${filename}`, { kind: "asset", asset: brandAsset(filename), contentType: "image/svg+xml" });
 }
 
 export type GoogleLoginSessionState = {
@@ -99,7 +95,7 @@ export interface OAuthCallbackOptions<T extends GoogleOAuthSession> {
   mcp: {
     completeLogin(url: URL): Promise<"success" | "failed">;
     getAuthorizationUrl(state: string): string | undefined;
-    getServerName(state: string): string | undefined;
+    getServerName(state: string): McpSignInService | undefined;
   };
 }
 
@@ -153,15 +149,14 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     const googleRedirect = new URL(this.options.config.googleOAuthRedirectUri);
     const mcpRedirect = new URL(this.options.config.mcpOAuthRedirectUri);
     const host = request.headers.host?.toLowerCase();
-    const provider = routeProvider(route);
-    const expectedRedirect = provider === "google"
+    const expectedRedirect = route.kind === "google"
       ? googleRedirect
-      : provider === "mcp"
+      : route.kind === "mcp"
         ? mcpRedirect
         : host === mcpRedirect.host.toLowerCase()
           ? mcpRedirect
           : googleRedirect;
-    const allowedAssetHost = provider !== "asset" ||
+    const allowedAssetHost = route.kind !== "asset" ||
       host === googleRedirect.host.toLowerCase() ||
       host === mcpRedirect.host.toLowerCase();
     try {
@@ -179,7 +174,11 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
       this.respondFailure(response, requestTarget);
       return;
     }
-    if (route === "mcp-complete") {
+    if (route.kind === "asset") {
+      await this.sendLogo(response, route);
+      return;
+    }
+    if (route.kind === "mcp" && route.action === "complete") {
       this.sendMcpCompletePage(
         response,
         url.searchParams.get("result"),
@@ -187,7 +186,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
       );
       return;
     }
-    if (route === "mcp-open") {
+    if (route.kind === "mcp" && route.action === "open") {
       const states = url.searchParams.getAll("state");
       const authorizationUrl = states.length === 1 && states[0]
         ? this.options.mcp.getAuthorizationUrl(states[0])
@@ -204,7 +203,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
       }).end();
       return;
     }
-    if (route === "mcp-callback") {
+    if (route.kind === "mcp") {
       const states = url.searchParams.getAll("state");
       const codes = url.searchParams.getAll("code");
       const errors = url.searchParams.getAll("error");
@@ -217,21 +216,16 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
         this.redirectMcpResult(response, "failed");
         return;
       }
-      const serverName = this.options.mcp.getServerName(states[0]!);
+      const serverName = this.options.mcp.getServerName(states[0]);
       const result = await this.options.mcp.completeLogin(url);
       this.redirectMcpResult(response, result, serverName);
       return;
     }
-    const logo = LOGOS.get(route);
-    if (logo) {
-      await this.sendLogo(response, logo.asset, logo.contentType, logo.cacheControl);
-      return;
-    }
-    if (route === "google-complete") {
+    if (route.action === "complete") {
       this.sendCompletePage(response, url.searchParams.get("result"));
       return;
     }
-    if (route === "google-open") {
+    if (route.action === "open") {
       const states = url.searchParams.getAll("state");
       if (states.length !== 1 || !states[0] || states[0].length > 1_024) {
         this.redirectResult(response, "failed");
@@ -323,7 +317,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
   private redirectMcpResult(
     response: ServerResponse,
     result: "success" | "failed",
-    serverName?: string,
+    serverName?: McpSignInService,
   ): void {
     const location = new URL(MCP_OAUTH_COMPLETE_PATH, this.options.config.mcpOAuthRedirectUri);
     location.searchParams.set("result", result);
@@ -344,8 +338,8 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     } catch {
       route = undefined;
     }
-    if (route && routeProvider(route) === "mcp") this.redirectMcpResult(response, "failed");
-    else if (route && routeProvider(route) === "google") this.redirectResult(response, "failed");
+    if (route?.kind === "mcp") this.redirectMcpResult(response, "failed");
+    else if (route?.kind === "google") this.redirectResult(response, "failed");
     else response.writeHead(404, { "Cache-Control": "no-store" }).end("Not found.");
   }
 
@@ -354,13 +348,14 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     result: string | null,
     service: string | null,
   ): void {
-    if (service === "metakip" || service === "github") {
-      const success = result === "success";
+    const success = result === "success";
+    const logo = success ? GOOGLE_OAUTH_LOGO_PATH : GOOGLE_OAUTH_SAD_LOGO_PATH;
+    if (isMcpSignInService(service)) {
       const name = MCP_SIGN_IN_NAMES[service];
       this.sendOAuthCompletePage(response, {
         title: null,
-        logo: success ? GOOGLE_OAUTH_LOGO_PATH : GOOGLE_OAUTH_SAD_LOGO_PATH,
-        partner: { name, logo: service === "github" ? GITHUB_LOGO_PATH : METAKIP_LOGO_PATH, failed: !success },
+        logo,
+        partner: { name, logo: `/assets/${MCP_PARTNER_LOGOS[service]}`, failed: !success },
         message: success
           ? `${name} connected successfully to Tandoor.`
           : `Tandoor couldn’t connect ${name}.`,
@@ -373,12 +368,11 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
 
     const safeServiceName = service && /^[A-Za-z0-9_-]{1,64}$/.test(service) ? service : undefined;
     const serviceName = safeServiceName
-      ? `${safeServiceName[0]!.toUpperCase()}${safeServiceName.slice(1)}`
+      ? `${safeServiceName.charAt(0).toUpperCase()}${safeServiceName.slice(1)}`
       : "MCP service";
-    const success = result === "success";
     this.sendOAuthCompletePage(response, {
       title: null,
-      logo: success ? GOOGLE_OAUTH_LOGO_PATH : GOOGLE_OAUTH_SAD_LOGO_PATH,
+      logo,
       message: success
         ? `${serviceName} connected successfully to Tandoor.`
         : `Tandoor wasn’t able to finish connecting ${serviceName}.`,
@@ -390,9 +384,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
 
   private async sendLogo(
     response: ServerResponse,
-    asset: URL,
-    contentType: string,
-    cacheControl = "public, max-age=3600",
+    { asset, contentType, cacheControl = "public, max-age=3600" }: OAuthAssetRoute,
   ): Promise<void> {
     const image = await readFile(asset);
     response.writeHead(200, {
@@ -434,7 +426,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     state: {
       title: string | null;
       logo: string;
-      partner?: { name: "GitHub" | "Metakip"; logo: string; failed: boolean };
+      partner?: { name: (typeof MCP_SIGN_IN_NAMES)[McpSignInService]; logo: string; failed: boolean };
       message: string;
       next: string;
     },
@@ -504,7 +496,8 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
         line-height: 1;
       }
       @media (prefers-color-scheme: dark) {
-        .partner-logo { filter: invert(1); }
+        .partner-logo[src="/assets/${MCP_PARTNER_LOGOS.metakip}"],
+        .partner-logo[src="/assets/${MCP_PARTNER_LOGOS.github}"] { filter: invert(1); }
       }
     p { margin: 0 0 16px; }
     </style>
