@@ -5,28 +5,51 @@ import {
 } from "@earendil-works/pi-mcp";
 
 export type ValidMcpServerConfig = Extract<McpServerConfigResult, { kind: "stdio" | "http" }>;
+export type HttpMcpServerConfig = Extract<ValidMcpServerConfig, { kind: "http" }>;
+
+export const MCP_SIGN_IN_NAMES = { metakip: "Metakip", github: "GitHub" } as const;
+export type McpSignInService = keyof typeof MCP_SIGN_IN_NAMES;
 
 const METAKIP_MCP_URL = "https://mcp.metakip.com/mcp";
 const METAKIP_OAUTH_SCOPE =
   "offline_access pages:read pages:comment pages:write";
 
-export function parseMcpServerConfigs(raw: string | undefined): Map<string, ValidMcpServerConfig> {
-  let entries: Record<string, unknown> = {};
-  if (raw) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new Error("TANDOOR_MCP_SERVERS_JSON must contain valid JSON.");
-    }
-    if (!isRecord(parsed)) {
-      throw new Error("TANDOOR_MCP_SERVERS_JSON must be an object with an mcpServers object.");
-    }
-    if (!isRecord(parsed.mcpServers)) {
-      throw new Error("TANDOOR_MCP_SERVERS_JSON must contain an mcpServers object keyed by server name.");
-    }
-    entries = parsed.mcpServers;
+export function hostedGitHubServer(servers: ReadonlyMap<string, ValidMcpServerConfig>): HttpMcpServerConfig | undefined {
+  const server = servers.get("github");
+  if (server?.kind === "http" && new URL(server.config.url).origin === "https://api.githubcopilot.com") return server;
+  return undefined;
+}
+
+export function workerMcpServersJson(raw: string | undefined): string | undefined {
+  const entries = readMcpEntries(raw);
+  const github = entries.github;
+  if (!isRecord(github)) return raw;
+  // Project the worker-facing fields explicitly; do not copy OAuth settings.
+  const { type, url, command, args, cwd, enabled, description, timeout } = github;
+  return JSON.stringify({
+    mcpServers: { ...entries, github: { type, url, command, args, cwd, enabled, description, timeout } },
+  });
+}
+
+function readMcpEntries(raw: string | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("TANDOOR_MCP_SERVERS_JSON must contain valid JSON.");
   }
+  if (!isRecord(parsed)) {
+    throw new Error("TANDOOR_MCP_SERVERS_JSON must be an object with an mcpServers object.");
+  }
+  if (!isRecord(parsed.mcpServers)) {
+    throw new Error("TANDOOR_MCP_SERVERS_JSON must contain an mcpServers object keyed by server name.");
+  }
+  return parsed.mcpServers;
+}
+
+export function parseMcpServerConfigs(raw: string | undefined): Map<string, ValidMcpServerConfig> {
+  let entries = readMcpEntries(raw);
   if (!Object.hasOwn(entries, "metakip")) {
     entries = {
       ...entries,

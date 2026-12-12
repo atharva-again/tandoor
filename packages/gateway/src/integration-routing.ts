@@ -1,12 +1,15 @@
 import type { IntegrationRequest } from "../../shared/src/grpc.js";
 import type { WorkerScope } from "../../shared/src/scope.js";
+import { GITHUB_MCP_TOKEN_OPERATION, GITHUB_MCP_TOKEN_SERVICE } from "../../shared/src/github-mcp.js";
 
 export function validateIntegrationRequest(
   sourceScope: WorkerScope,
   request: IntegrationRequest,
 ): void {
   const conversationPrefix = `telegram:user:${sourceScope.id}:`;
-  if (!request.conversationKey.startsWith(conversationPrefix)) {
+  const gitHubToken = request.targetScope === "service" && request.integrationId === GITHUB_MCP_TOKEN_SERVICE &&
+    request.operation === GITHUB_MCP_TOKEN_OPERATION && request.conversationKey === "";
+  if (!gitHubToken && !request.conversationKey.startsWith(conversationPrefix)) {
     throw new Error("The integration request does not match this conversation's worker.");
   }
   if (!/^\d{1,20}$/.test(request.actorId)) {
@@ -32,7 +35,7 @@ export function validateIntegrationRequest(
     const schedulingRequest =
       request.integrationId === "tandoor_scheduling" &&
       ["create", "list", "cancel", "pause", "resume", "set_timezone"].includes(request.operation);
-    if (!contextWebRequest && !schedulingRequest) {
+    if (!contextWebRequest && !schedulingRequest && !gitHubToken) {
       throw new Error("The requested service integration is not available.");
     }
     return;

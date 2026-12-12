@@ -115,14 +115,30 @@ export async function startWorkerServer(config: WorkerConfig): Promise<{
     CancelGoogleLogin: (call, callback) => {
       callback(null, { status: runtime.cancelGoogleLogin(call.request.sessionId) });
     },
+    ListGoogleAccounts: async (_call, callback) => {
+      try {
+        const emails = await runtime.listGoogleAccounts();
+        callback(null, { accepted: true, error: "", emails });
+      } catch (error) {
+        callback(null, { accepted: false, error: safeErrorDetail(error), emails: [] });
+      }
+    },
+    DisconnectGoogleAccount: async (call, callback) => {
+      try {
+        await runtime.disconnectGoogleAccount(call.request.email);
+        callback(null, { accepted: true, message: "" });
+      } catch (error) {
+        callback(null, { accepted: false, message: safeErrorDetail(error) });
+      }
+    },
     StartMcpLogin: async (call, callback) => {
       try {
         const result = await runtime.startMcpLogin(call.request.serverName);
         callback(null, {
           accepted: true,
           error: "",
-          authorizationUrl: result.authorizationUrl ?? "",
-          state: result.state ?? "",
+          authorizationUrl: result.alreadyAuthorized ? "" : result.authorizationUrl,
+          state: result.alreadyAuthorized ? "" : result.state,
           alreadyAuthorized: result.alreadyAuthorized,
         });
       } catch (error) {
@@ -185,6 +201,14 @@ export async function startWorkerServer(config: WorkerConfig): Promise<{
         });
       }
     },
+    ReloadGitHubMcp: async (_call, callback) => {
+      try {
+        await runtime.reloadGitHubMcp();
+        callback(null, { accepted: true, message: "" });
+      } catch (error) {
+        callback(null, { accepted: false, message: safeErrorDetail(error) });
+      }
+    },
     WatchIntegrationRequests: (call) => {
       const detach = runtime.watchIntegrationRequests((request) => {
         if (!call.destroyed) call.write(request);
@@ -200,27 +224,6 @@ export async function startWorkerServer(config: WorkerConfig): Promise<{
     },
     ResolveIntegrationRequest: (call, callback) => {
       callback(null, { accepted: runtime.resolveIntegrationRequest(call.request) });
-    },
-    ExecuteIntegration: (call, callback) => {
-      const controller = new AbortController();
-      call.on("cancelled", () => controller.abort(new Error("Integration request cancelled.")));
-      void runtime
-        .executeIntegration(
-          call.request.integrationId,
-          call.request.operation,
-          call.request.payloadJson,
-          controller.signal,
-        )
-        .then((payloadJson) => callback(null, { accepted: true, error: "", payloadJson }))
-        .catch((error: unknown) => {
-          const detail = safeErrorDetail(error);
-          console.error(`Integration request failed: ${detail}`);
-          callback(null, {
-            accepted: false,
-            error: detail || "The integration request could not be completed.",
-            payloadJson: "",
-          });
-        });
     },
     AdmitMessage: async (call, callback) => {
       const { message, onlyIfIdle } = call.request;

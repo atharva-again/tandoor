@@ -208,68 +208,10 @@ export class TelegramGoogleAuth {
     return "failed";
   }
 
-  private async runGoogleAuthCommand(
-    worker: WorkerClient,
-    args: string[],
-  ): Promise<{ stdout: string; stderr: string }> {
-    const response = await unary(
-      worker,
-      "executeIntegration",
-      {
-        integrationId: "gog",
-        operation: "command",
-        payloadJson: JSON.stringify({ args }),
-      },
-    );
-    if (!response.accepted) throw new Error(response.error || "Google account operation failed.");
-    let result: unknown;
-    try {
-      result = JSON.parse(response.payloadJson);
-    } catch {
-      throw new Error("Google returned an invalid account response.");
-    }
-    if (
-      typeof result !== "object" ||
-      result === null ||
-      !("exitCode" in result) ||
-      typeof result.exitCode !== "number" ||
-      !("stdout" in result) ||
-      typeof result.stdout !== "string" ||
-      !("stderr" in result) ||
-      typeof result.stderr !== "string"
-    ) {
-      throw new Error("Google returned an invalid account response.");
-    }
-    if (result.exitCode !== 0) throw new Error(result.stderr || "Google account operation failed.");
-    return { stdout: result.stdout, stderr: result.stderr };
-  }
-
   private async listGoogleAccounts(worker: WorkerClient): Promise<string[]> {
-    const result = await this.runGoogleAuthCommand(worker, ["--client", "tandoor-web", "auth", "list"]);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(result.stdout);
-    } catch {
-      throw new Error("Google returned an invalid account list.");
-    }
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      !("accounts" in parsed) ||
-      !Array.isArray(parsed.accounts)
-    ) {
-      throw new Error("Google returned an invalid account list.");
-    }
-    const emails = parsed.accounts.flatMap((account) => {
-      if (typeof account !== "object" || account === null || !("email" in account)) return [];
-      const client = "client" in account && typeof account.client === "string" ? account.client : "";
-      const auth = "auth" in account && typeof account.auth === "string" ? account.auth : "";
-      if ((client && client !== "tandoor-web") || (auth && auth !== "oauth") || !isGoogleAccountEmail(account.email)) {
-        return [];
-      }
-      return [account.email];
-    });
-    return [...new Map(emails.map((email) => [email.toLowerCase(), email])).values()];
+    const result = await unary(worker, "listGoogleAccounts", {});
+    if (!result.accepted) throw new Error(result.error || "Could not list Google accounts.");
+    return result.emails;
   }
 
   async showGoogleLogoutAccounts(
@@ -397,7 +339,8 @@ export class TelegramGoogleAuth {
       return;
     }
     try {
-      await this.runGoogleAuthCommand(worker, ["-y", "--client", "tandoor-web", "auth", "remove", connectedEmail]);
+      const result = await unary(worker, "disconnectGoogleAccount", { email: connectedEmail });
+      if (!result.accepted) throw new Error(result.message || "Could not disconnect Google account.");
     } catch {
       await this.gateway.sendOrEditPicker(
         identity,

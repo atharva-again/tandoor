@@ -1,22 +1,20 @@
 import type { TandoorConfig } from "../../shared/src/config.js";
-import type { TelegramMessageIdentity } from "../../shared/src/scope.js";
+import type { TelegramMessageIdentity, WorkerScope } from "../../shared/src/scope.js";
 import { workerScope } from "../../shared/src/scope.js";
-import type { WorkerClient } from "../../shared/src/grpc.js";
-import { unary, type ConnectWorker } from "./worker-client.js";
+import type { ConnectWorker } from "./worker-client.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import { MCP_OAUTH_OPEN_PATH } from "../../shared/src/config.js";
-import { parseMcpServerConfigs } from "../../shared/src/mcp-config.js";
-
-function displayServerName(serverName: string): string {
-  return `${serverName[0]!.toUpperCase()}${serverName.slice(1)}`;
-}
+import { MCP_SIGN_IN_NAMES, parseMcpServerConfigs, type McpSignInService } from "../../shared/src/mcp-config.js";
+import { MCP_LOGIN_TTL_MS } from "../../shared/src/mcp-oauth-login.js";
+import type { GitHubMcpAuth } from "./github-mcp-auth.js";
+import { metakipLoginBackend, type McpLoginBackend } from "./mcp-login-backend.js";
 
 interface ActiveMcpLogin {
   state: string;
-  serverName: string;
+  serverName: McpSignInService;
   userId: number;
   chatId: number;
-  worker: WorkerClient;
+  backend: McpLoginBackend;
   authorizationUrl: string;
   expiresAt: number;
   expiryTimer: ReturnType<typeof setTimeout>;
@@ -24,7 +22,7 @@ interface ActiveMcpLogin {
 }
 
 export class TelegramMcpAuth {
-  /** Routing details only; the worker owns the OAuth transaction and validates its state. */
+  /** Callback routing only; the OAuth backend owns and validates the transaction. */
   private readonly logins = new Map<string, ActiveMcpLogin>();
   /** Keep transitions for one user/server ordered without blocking other users or servers. */
   private readonly operations = new Map<string, Promise<void>>();
@@ -34,56 +32,50 @@ export class TelegramMcpAuth {
     private readonly ui: TelegramUI,
     private readonly config: Pick<TandoorConfig, "mcpOAuthRedirectUri" | "mcpServersJson">,
     private readonly connectWorker: ConnectWorker,
+    private readonly github: GitHubMcpAuth,
   ) {
     this.servers = parseMcpServerConfigs(config.mcpServersJson);
   }
 
   async begin(
     identity: TelegramMessageIdentity,
-    serverName: string,
+    serverName: McpSignInService,
     announceStarting: () => Promise<void>,
   ): Promise<void> {
     if (identity.chatType !== "private") throw new Error("MCP sign-in is available in private chat only.");
     this.assertServer(serverName);
     return this.withServerOperation(identity.senderId, serverName, async () => {
       await announceStarting();
-      const worker = await this.connectWorker(workerScope(identity));
-      const displayName = displayServerName(serverName);
-      const result = await unary(worker, "startMcpLogin", { serverName });
-      if (!result.accepted) throw new Error(result.error || "Could not start MCP sign-in.");
+      const backend = await this.loginBackend(workerScope(identity), serverName);
+      const displayName = MCP_SIGN_IN_NAMES[serverName];
+      const result = await backend.start();
       this.removeLogins(identity.senderId, serverName);
       if (result.alreadyAuthorized) {
         await this.ui.bot.api.sendMessage(identity.chatId, `${displayName} is already connected.`);
         return;
       }
-      if (!result.state || !result.authorizationUrl) {
-        throw new Error("The MCP server returned an incomplete sign-in response.");
-      }
-      let authorizationUrl: URL;
-      try {
-        authorizationUrl = new URL(result.authorizationUrl);
-      } catch {
-        await unary(worker, "cancelMcpLogin", { serverName, state: result.state }).catch(() => undefined);
-        throw new Error("The MCP server returned an invalid sign-in URL.");
-      }
-      if (authorizationUrl.protocol !== "https:") {
-        await unary(worker, "cancelMcpLogin", { serverName, state: result.state }).catch(() => undefined);
-        throw new Error("The MCP authorization server returned an unsafe sign-in URL.");
+      const { state } = result;
+      const authorizationUrl = URL.parse(result.authorizationUrl);
+      if (authorizationUrl?.protocol !== "https:") {
+        await backend.cancel(state).catch(() => undefined);
+        throw new Error(authorizationUrl
+          ? "The MCP authorization server returned an unsafe sign-in URL."
+          : "The MCP server returned an invalid sign-in URL.");
       }
       const openUrl = new URL(MCP_OAUTH_OPEN_PATH, this.config.mcpOAuthRedirectUri);
-      openUrl.searchParams.set("state", result.state);
+      openUrl.searchParams.set("state", state);
       const copyLink = openUrl.toString();
       const copyLinkAvailable = copyLink.length <= 256;
-      const expiryTimer = setTimeout(() => this.removeLogin(result.state!), 9 * 60_000);
+      const expiryTimer = setTimeout(() => this.removeLogin(state), MCP_LOGIN_TTL_MS);
       expiryTimer.unref?.();
-      this.logins.set(result.state, {
-        state: result.state,
+      this.logins.set(state, {
+        state,
         serverName,
         userId: identity.senderId,
         chatId: identity.chatId,
-        worker,
+        backend,
         authorizationUrl: authorizationUrl.href,
-        expiresAt: Date.now() + 9 * 60_000,
+        expiresAt: Date.now() + MCP_LOGIN_TTL_MS,
         expiryTimer,
       });
       try {
@@ -100,8 +92,8 @@ export class TelegramMcpAuth {
           },
         );
       } catch (error) {
-        this.removeLogin(result.state);
-        await unary(worker, "cancelMcpLogin", { serverName, state: result.state }).catch(() => undefined);
+        this.removeLogin(state);
+        await backend.cancel(state).catch(() => undefined);
         throw error;
       }
     });
@@ -135,24 +127,22 @@ export class TelegramMcpAuth {
     const oauthErrorDescription = url.searchParams.get("error_description") ?? "";
     const code = url.searchParams.get("code") ?? "";
     try {
-      const result = await unary(login.worker, "completeMcpLogin", {
-        serverName: login.serverName,
+      await login.backend.complete({
         state: login.state,
         code,
         issuer: url.searchParams.get("iss") ?? "",
         oauthError,
         oauthErrorDescription,
       });
-      if (!result.accepted) throw new Error(result.error || "MCP sign-in was not accepted.");
       await this.ui.bot.api.sendMessage(
         login.chatId,
-        `${displayServerName(login.serverName)} is connected to your Tandoor account.`,
+        `${MCP_SIGN_IN_NAMES[login.serverName]} is connected to your Tandoor account.`,
       ).catch(() => undefined);
       return "success";
     } catch (error) {
       await this.ui.bot.api.sendMessage(
         login.chatId,
-        `Could not connect ${displayServerName(login.serverName)}: ${error instanceof Error ? error.message : "MCP sign-in failed."}`,
+        `Could not connect ${MCP_SIGN_IN_NAMES[login.serverName]}: ${error instanceof Error ? error.message : "MCP sign-in failed."}`,
       ).catch(() => undefined);
       return "failed";
     } finally {
@@ -162,7 +152,7 @@ export class TelegramMcpAuth {
 
   async cancel(
     identity: TelegramMessageIdentity,
-    serverName: string,
+    serverName: McpSignInService,
     announceStarting: () => Promise<void>,
   ): Promise<"cancelled" | "not_pending"> {
     if (identity.chatType !== "private") throw new Error("MCP sign-in is available in private chat only.");
@@ -172,39 +162,32 @@ export class TelegramMcpAuth {
       const pending = [...this.logins.values()].find((login) =>
         login.userId === identity.senderId && login.serverName === serverName,
       );
-      if (!pending) {
-        const worker = await this.connectWorker(workerScope(identity));
-        const result = await unary(worker, "cancelMcpLogin", { serverName, state: "" });
-        if (result.status === "unspecified") throw new Error(result.error || "Could not cancel MCP sign-in.");
-        return result.status;
-      }
-      const result = await unary(pending.worker, "cancelMcpLogin", { serverName, state: pending.state });
-      if (result.status === "unspecified") throw new Error(result.error || "Could not cancel MCP sign-in.");
-      if (result.status === "cancelled") this.removeLogin(pending.state);
-      return result.status;
+      const backend = pending?.backend ?? await this.loginBackend(workerScope(identity), serverName);
+      const cancelled = await backend.cancel(pending?.state ?? "");
+      if (pending && cancelled) this.removeLogin(pending.state);
+      return cancelled ? "cancelled" : "not_pending";
     });
   }
 
   async logout(
     identity: TelegramMessageIdentity,
-    serverName: string,
+    serverName: McpSignInService,
     announceStarting: () => Promise<void>,
   ): Promise<{ wasConnected: boolean; cancelledLogin: boolean }> {
     if (identity.chatType !== "private") throw new Error("MCP sign-out is available in private chat only.");
     this.assertServer(serverName);
     return this.withServerOperation(identity.senderId, serverName, async () => {
       await announceStarting();
-      const worker = await this.connectWorker(workerScope(identity));
-      const result = await unary(worker, "logoutMcp", { serverName });
-      if (!result.accepted) throw new Error(result.error || `Could not disconnect ${serverName}.`);
+      const backend = await this.loginBackend(workerScope(identity), serverName);
+      const result = await backend.logout();
       this.removeLogins(identity.senderId, serverName);
-      return { wasConnected: result.wasConnected, cancelledLogin: result.cancelledLogin };
+      return result;
     });
   }
 
   private async withServerOperation<T>(
     userId: number,
-    serverName: string,
+    serverName: McpSignInService,
     operation: () => Promise<T>,
   ): Promise<T> {
     const key = `${userId}\0${serverName}`;
@@ -232,13 +215,19 @@ export class TelegramMcpAuth {
     return login;
   }
 
-  private assertServer(serverName: string): void {
-    if (this.servers.get(serverName)?.kind !== "http") {
+  private assertServer(serverName: McpSignInService): void {
+    if (serverName === "github") this.github.assertConfigured();
+    else if (this.servers.get(serverName)?.kind !== "http") {
       throw new Error(`"${serverName}" is not a configured HTTP MCP server.`);
     }
   }
 
-  private removeLogins(userId: number, serverName: string): void {
+  private async loginBackend(scope: WorkerScope, serverName: McpSignInService): Promise<McpLoginBackend> {
+    const worker = await this.connectWorker(scope);
+    return serverName === "github" ? this.github.loginBackend(scope, worker) : metakipLoginBackend(worker);
+  }
+
+  private removeLogins(userId: number, serverName: McpSignInService): void {
     for (const [state, login] of this.logins) {
       if (login.userId === userId && login.serverName === serverName) this.removeLogin(state);
     }

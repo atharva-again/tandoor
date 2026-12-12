@@ -10,32 +10,19 @@ import {
   MCP_OAUTH_COMPLETE_PATH,
   MCP_OAUTH_OPEN_PATH,
 } from "../../shared/src/config.js";
+import { MCP_SIGN_IN_NAMES } from "../../shared/src/mcp-config.js";
 
 const GOOGLE_OAUTH_OPEN_PATH = "/oauth/google/open";
 const GOOGLE_OAUTH_LOGO_PATH = "/assets/tandoor-logo.png";
 const GOOGLE_OAUTH_SAD_LOGO_PATH = "/assets/tandoor-logo-sad-v2.png";
 const METAKIP_LOGO_PATH = "/assets/metakip-logo.svg";
-const SOURCE_GOOGLE_OAUTH_LOGO_ASSET = new URL("../../brand/assets/tandoor-logo.png", import.meta.url);
-const SOURCE_GOOGLE_OAUTH_SAD_LOGO_ASSET = new URL("../../brand/assets/tandoor-logo-sad.png", import.meta.url);
-const SOURCE_METAKIP_LOGO_ASSET = new URL("../../brand/assets/metakip-logo.svg", import.meta.url);
-const logoAssetCandidates = [
-  SOURCE_GOOGLE_OAUTH_LOGO_ASSET,
-  new URL("../../../../packages/brand/assets/tandoor-logo.png", import.meta.url),
-];
-const GOOGLE_OAUTH_LOGO_ASSET =
-  logoAssetCandidates.find((asset) => existsSync(fileURLToPath(asset))) ?? SOURCE_GOOGLE_OAUTH_LOGO_ASSET;
-const sadLogoAssetCandidates = [
-  SOURCE_GOOGLE_OAUTH_SAD_LOGO_ASSET,
-  new URL("../../../../packages/brand/assets/tandoor-logo-sad.png", import.meta.url),
-];
-const GOOGLE_OAUTH_SAD_LOGO_ASSET =
-  sadLogoAssetCandidates.find((asset) => existsSync(fileURLToPath(asset))) ?? SOURCE_GOOGLE_OAUTH_SAD_LOGO_ASSET;
-const metakipLogoAssetCandidates = [
-  SOURCE_METAKIP_LOGO_ASSET,
-  new URL("../../../../packages/brand/assets/metakip-logo.svg", import.meta.url),
-];
-const METAKIP_LOGO_ASSET =
-  metakipLogoAssetCandidates.find((asset) => existsSync(fileURLToPath(asset))) ?? SOURCE_METAKIP_LOGO_ASSET;
+const GITHUB_LOGO_PATH = "/assets/github-logo.svg";
+
+function brandAsset(filename: string): URL {
+  const source = new URL(`../../brand/assets/${filename}`, import.meta.url);
+  const compiled = new URL(`../../../../packages/brand/assets/${filename}`, import.meta.url);
+  return [source, compiled].find((asset) => existsSync(fileURLToPath(asset))) ?? source;
+}
 
 type OAuthRequestRoute =
   | "google-open"
@@ -46,7 +33,15 @@ type OAuthRequestRoute =
   | "mcp-complete"
   | "google-logo"
   | "google-sad-logo"
-  | "metakip-logo";
+  | "metakip-logo"
+  | "github-logo";
+
+const LOGOS = new Map<OAuthRequestRoute, { asset: URL; contentType: string; cacheControl?: string }>([
+  ["google-logo", { asset: brandAsset("tandoor-logo.png"), contentType: "image/png" }],
+  ["google-sad-logo", { asset: brandAsset("tandoor-logo-sad.png"), contentType: "image/png", cacheControl: "no-store" }],
+  ["metakip-logo", { asset: brandAsset("metakip-logo.svg"), contentType: "image/svg+xml" }],
+  ["github-logo", { asset: brandAsset("github-logo.svg"), contentType: "image/svg+xml" }],
+]);
 
 const OAUTH_ROUTES = new Map<string, OAuthRequestRoute>([
   [GOOGLE_OAUTH_OPEN_PATH, "google-open"],
@@ -58,25 +53,12 @@ const OAUTH_ROUTES = new Map<string, OAuthRequestRoute>([
   [GOOGLE_OAUTH_LOGO_PATH, "google-logo"],
   [GOOGLE_OAUTH_SAD_LOGO_PATH, "google-sad-logo"],
   [METAKIP_LOGO_PATH, "metakip-logo"],
+  [GITHUB_LOGO_PATH, "github-logo"],
 ]);
 
-function oauthRoute(pathname: string): OAuthRequestRoute | undefined {
-  return OAUTH_ROUTES.get(pathname);
-}
-
 function routeProvider(route: OAuthRequestRoute): "google" | "mcp" | "asset" {
-  switch (route) {
-    case "mcp-open":
-    case "mcp-callback":
-    case "mcp-complete":
-      return "mcp";
-    case "google-logo":
-    case "google-sad-logo":
-    case "metakip-logo":
-      return "asset";
-    default:
-      return "google";
-  }
+  if (LOGOS.has(route)) return "asset";
+  return route.startsWith("mcp-") ? "mcp" : "google";
 }
 
 export type GoogleLoginSessionState = {
@@ -159,7 +141,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     let route: OAuthRequestRoute | undefined;
     try {
       const path = new URL(requestTarget, "http://callback.invalid").pathname;
-      route = oauthRoute(path);
+      route = OAUTH_ROUTES.get(path);
     } catch {
       this.respondFailure(response, requestTarget);
       return;
@@ -240,20 +222,9 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
       this.redirectMcpResult(response, result, serverName);
       return;
     }
-    if (route === "google-logo" || route === "google-sad-logo") {
-      const asset = route === "google-sad-logo"
-        ? GOOGLE_OAUTH_SAD_LOGO_ASSET
-        : GOOGLE_OAUTH_LOGO_ASSET;
-      await this.sendLogo(
-        response,
-        asset,
-        "image/png",
-        route === "google-sad-logo" ? "no-store" : "public, max-age=3600",
-      );
-      return;
-    }
-    if (route === "metakip-logo") {
-      await this.sendLogo(response, METAKIP_LOGO_ASSET, "image/svg+xml");
+    const logo = LOGOS.get(route);
+    if (logo) {
+      await this.sendLogo(response, logo.asset, logo.contentType, logo.cacheControl);
       return;
     }
     if (route === "google-complete") {
@@ -369,7 +340,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     if (response.headersSent) return;
     let route: OAuthRequestRoute | undefined;
     try {
-      route = oauthRoute(new URL(requestTarget, "http://callback.invalid").pathname);
+      route = OAUTH_ROUTES.get(new URL(requestTarget, "http://callback.invalid").pathname);
     } catch {
       route = undefined;
     }
@@ -383,8 +354,20 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     result: string | null,
     service: string | null,
   ): void {
-    if (service === "metakip") {
-      this.sendMetakipCompletePage(response, result === "success");
+    if (service === "metakip" || service === "github") {
+      const success = result === "success";
+      const name = MCP_SIGN_IN_NAMES[service];
+      this.sendOAuthCompletePage(response, {
+        title: null,
+        logo: success ? GOOGLE_OAUTH_LOGO_PATH : GOOGLE_OAUTH_SAD_LOGO_PATH,
+        partner: { name, logo: service === "github" ? GITHUB_LOGO_PATH : METAKIP_LOGO_PATH, failed: !success },
+        message: success
+          ? `${name} connected successfully to Tandoor.`
+          : `Tandoor couldn’t connect ${name}.`,
+        next: success
+          ? "You can safely return to Telegram."
+          : `Return to Telegram and try /login_${service} again.`,
+      });
       return;
     }
 
@@ -401,24 +384,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
         : `Tandoor wasn’t able to finish connecting ${serviceName}.`,
       next: success
         ? "You can safely return to Telegram."
-        : safeServiceName
-          ? `Return to Telegram and try /login_metakip again.`
-          : "Return to Telegram and start the sign-in again.",
-    });
-  }
-
-  private sendMetakipCompletePage(response: ServerResponse, success: boolean): void {
-    this.sendOAuthCompletePage(response, {
-      title: null,
-      logo: success ? GOOGLE_OAUTH_LOGO_PATH : GOOGLE_OAUTH_SAD_LOGO_PATH,
-      partnerLogo: METAKIP_LOGO_PATH,
-      partnerFailed: !success,
-      message: success
-        ? "Metakip connected successfully to Tandoor."
-        : "Tandoor couldn’t connect Metakip.",
-      next: success
-        ? "You can safely return to Telegram."
-        : "Return to Telegram and try /login_metakip again.",
+        : "Return to Telegram and start the sign-in again.",
     });
   }
 
@@ -468,8 +434,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     state: {
       title: string | null;
       logo: string;
-      partnerLogo?: string;
-      partnerFailed?: boolean;
+      partner?: { name: "GitHub" | "Metakip"; logo: string; failed: boolean };
       message: string;
       next: string;
     },
@@ -531,7 +496,6 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
       }
       .brand-lockup img { width: 112px; height: 112px; object-fit: contain; }
       .brand-lockup .logo { width: 140px; height: 140px; margin: 0; }
-      .metakip-logo { filter: none; }
       .brand-arrow {
         align-self: center;
         color: var(--muted);
@@ -540,15 +504,15 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
         line-height: 1;
       }
       @media (prefers-color-scheme: dark) {
-        .metakip-logo { filter: invert(1); }
+        .partner-logo { filter: invert(1); }
       }
     p { margin: 0 0 16px; }
     </style>
   </head>
   <body>
   <main>
-    ${state.partnerLogo
-      ? `<div class="brand-lockup"><img class="metakip-logo" src="${state.partnerLogo}" width="112" height="112" alt="Metakip"><span class="brand-arrow" aria-hidden="true">${state.partnerFailed ? "⇢" : "→"}</span><img class="logo" src="${state.logo}" width="112" height="112" alt="Tandoor"></div>`
+    ${state.partner
+      ? `<div class="brand-lockup"><img class="partner-logo" src="${state.partner.logo}" width="112" height="112" alt="${state.partner.name}"><span class="brand-arrow" aria-hidden="true">${state.partner.failed ? "⇢" : "→"}</span><img class="logo" src="${state.logo}" width="112" height="112" alt="Tandoor"></div>`
       : `<img class="logo" src="${state.logo}" width="128" height="128" alt="Tandoor">`}
     ${state.title ? `<h1>${state.title}</h1>` : ""}
     <p>${state.message}</p>

@@ -1,5 +1,6 @@
 import type { Context } from "grammy";
 import type { ConversationAction } from "../../shared/src/grpc.js";
+import { MCP_SIGN_IN_NAMES, type McpSignInService } from "../../shared/src/mcp-config.js";
 import { conversationKey, workerScope, type TelegramMessageIdentity } from "../../shared/src/scope.js";
 import { sendRichMarkdownMessage } from "./telegram-message-formatting.js";
 import type { HearMessageOptions } from "./telegram-base.js";
@@ -23,6 +24,8 @@ export const TELEGRAM_COMMANDS = [
   { command: "login_metakip", description: "Connect Metakip" },
   { command: "logout_metakip", description: "Disconnect Metakip" },
   { command: "cancel_login_metakip", description: "Cancel Metakip Sign-In" },
+  { command: "login_github", description: "Connect A GitHub Account" },
+  { command: "logout_github", description: "Disconnect A GitHub Account" },
 ];
 
 export class TelegramCommands {
@@ -65,8 +68,25 @@ export class TelegramCommands {
       const client = await worker();
       return unary(client, "controlConversation", { conversationKey: key, action, instructions: args });
     };
-    const handlers: Record<string, () => Promise<void>> = {
-      start: () => reply("Hi! I’m Tandoor, your AI assistant in Telegram. Send a question, file, image, or a task to schedule.\n\nConnect Google Workspace with /login_google. Connect Metakip with /login_metakip. Use /help for commands."),
+    const loginMcp = (service: McpSignInService) => {
+      runMcpTask(`Starting ${MCP_SIGN_IN_NAMES[service]} sign-in…`, (announce) => mcpAuth.begin(identity, service, announce));
+    };
+    const logoutMcp = (service: McpSignInService) => {
+      const label = MCP_SIGN_IN_NAMES[service];
+      runMcpTask(`Disconnecting ${label}…`, async (announce) => {
+        const { wasConnected, cancelledLogin } = await mcpAuth.logout(identity, service, announce);
+        const disconnected = service === "github"
+          ? "GitHub is disconnected from Tandoor. To revoke the grant on GitHub too, remove the app in your GitHub settings."
+          : "Metakip is disconnected. To remove Tandoor’s access completely, remove it from your connected apps in Metakip.";
+        await ui.bot.api.sendMessage(identity.chatId, wasConnected
+          ? disconnected
+          : cancelledLogin
+            ? `${label} sign-in cancelled; it was not connected.`
+            : `${label} was not connected to Tandoor.`);
+      });
+    };
+    const handlers: Record<string, () => void | Promise<void>> = {
+      start: () => reply("Hi! I’m Tandoor, your AI assistant in Telegram. Send a question, file, image, or a task to schedule.\n\nConnect Google Workspace with /login_google, Metakip with /login_metakip, or GitHub with /login_github. Use /help for commands."),
       help: () => reply(["Send Tandoor a private message to chat.", "", ...TELEGRAM_COMMANDS.map((item) => `/${item.command}: ${item.description}`)].join("\n")),
       scheduled: async () => reply(await scheduling.command(workerScope(identity), identity, args)),
       login_google: async () => {
@@ -77,19 +97,8 @@ export class TelegramCommands {
         }
       },
       logout_google: async () => google.showGoogleLogoutAccounts(identity),
-      login_metakip: async () => {
-        runMcpTask("Starting Metakip sign-in…", (announce) => mcpAuth.begin(identity, "metakip", announce));
-      },
-      logout_metakip: async () => {
-        runMcpTask("Disconnecting Metakip…", async (announce) => {
-          const result = await mcpAuth.logout(identity, "metakip", announce);
-          await ui.bot.api.sendMessage(identity.chatId, result.wasConnected
-            ? "Metakip is disconnected. To remove Tandoor’s access completely, remove it from your connected apps in Metakip."
-            : result.cancelledLogin
-              ? "Metakip sign-in cancelled; it was not connected."
-              : "Metakip was not connected to Tandoor.");
-        });
-      },
+      login_metakip: () => loginMcp("metakip"),
+      logout_metakip: () => logoutMcp("metakip"),
       cancel_login_metakip: async () => {
         runMcpTask("Cancelling Metakip sign-in…", async (announce) => {
           const cancelled = await mcpAuth.cancel(identity, "metakip", announce);
@@ -98,6 +107,8 @@ export class TelegramCommands {
             : "No Metakip sign-in is pending; it may already have completed.");
         });
       },
+      login_github: () => loginMcp("github"),
+      logout_github: () => logoutMcp("github"),
       cancel_google_login: () => reply("No Google sign-in is waiting for input. Use /login_google to connect Google."),
     };
     const actions: Record<string, ConversationAction> = { new: "reset", compact: "compact", abort: "abort", session: "session" };
