@@ -11,6 +11,7 @@ import { removeWorkspaceMediaMarkers } from "./media.js";
 import { restoreAttachment, type AgentResponse } from "../../shared/src/agent-response.js";
 import { AdvanceInboxAfterStop } from "./inbox-after-stop.js";
 import { MessageResponse } from "./response-snapshot.js";
+import { inputTimeContext } from "./time-context.js";
 
 export class InvalidAgentMessage extends Error {}
 
@@ -165,6 +166,8 @@ export class WorkerMessages {
     const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
       { type: "text", text: message.text || "Please inspect the attached file." },
     ];
+    const time = inputTimeContext(message, Date.now());
+    if (time) content.unshift({ type: "text", text: time });
     if (!attachments.length) return content;
     const directory = join(this.workspace, "telegram-uploads");
     await mkdir(directory, { recursive: true, mode: 0o700 });

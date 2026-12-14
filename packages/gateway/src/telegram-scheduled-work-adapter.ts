@@ -31,6 +31,7 @@ export class TelegramScheduledWorkAdapter implements ScheduledWorkAdapter {
 
   async execute(
     input: ScheduledWorkInput, occurrenceId: string, scheduledAt: number, canStart: () => Promise<boolean>, signal: AbortSignal,
+    timeZone?: string,
   ): Promise<ScheduledExecution> {
     const identity = telegramIdentityForTarget(input.target);
     const worker = await this.options.connectWorker(input.target.scope);
@@ -51,6 +52,7 @@ export class TelegramScheduledWorkAdapter implements ScheduledWorkAdapter {
           attachments: [], senderId: input.target.actorId, senderName: input.target.senderName,
           chatId: String(identity.chatId),
           timestampMs: scheduledAt,
+          ...(timeZone ? { timeZone } : {}),
         },
       }, { signal });
     }

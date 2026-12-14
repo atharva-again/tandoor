@@ -1,10 +1,10 @@
 import { defineTask, type TaskId } from "@earendil-works/pi-durable";
 import {
-  nextRunAt, publicScheduleId, scheduleInput, scheduledTaskState,
+  nextRunAt, publicScheduleId, scheduleInput, scheduledTaskState, scheduledWorkOwnerKey,
   type ScheduledWorkCheckpoint, type ScheduledWorkInput, type ScheduledWorkResult,
 } from "../../shared/src/schedule-model.js";
 import type { AgentResponse } from "../../shared/src/agent-response.js";
-import { ScheduleBook, TASK_NAME, finishSchedule, ownsSchedule, scheduleBookKey } from "./schedule-state.js";
+import { ScheduleBook, ScheduleTimeZone, TASK_NAME, finishSchedule, ownsSchedule, scheduleBookKey } from "./schedule-state.js";
 import { queueResponseDelivery, type ResponseDeliveryTask } from "./telegram-delivery-task.js";
 
 export type ScheduledExecution =
@@ -14,7 +14,7 @@ export type ScheduledExecution =
 
 export interface ScheduledWorkAdapter {
   isAllowed(input: ScheduledWorkInput): boolean;
-  execute(input: ScheduledWorkInput, occurrenceId: string, scheduledAt: number, canStart: () => Promise<boolean>, signal: AbortSignal): Promise<ScheduledExecution>;
+  execute(input: ScheduledWorkInput, occurrenceId: string, scheduledAt: number, canStart: () => Promise<boolean>, signal: AbortSignal, timeZone?: string): Promise<ScheduledExecution>;
   cancel(input: ScheduledWorkInput, occurrenceId: string): Promise<void>;
 }
 
@@ -57,9 +57,16 @@ export function createScheduledWorkTask(adapter: ScheduledWorkAdapter, deliveryT
           ownsSchedule(await runtime.snapshot(ScheduleBook, targetKey(task), context), link(task));
         let execution: ScheduledExecution;
         try {
-          execution = await canStart()
-            ? await adapter.execute(task.input, occurrenceId(task.input, task.id, scheduledAt), scheduledAt, canStart, runtime.signal)
-            : { status: "cancelled" };
+          if (await canStart()) {
+            const { schedule, target } = task.input;
+            const timeZone = ("timeZone" in schedule ? schedule.timeZone : undefined) ??
+              (await runtime.snapshot(ScheduleTimeZone, scheduledWorkOwnerKey(target), context))?.timeZone ?? undefined;
+            execution = await adapter.execute(
+              task.input, occurrenceId(task.input, task.id, scheduledAt), scheduledAt, canStart, runtime.signal, timeZone,
+            );
+          } else {
+            execution = { status: "cancelled" };
+          }
         } catch (error) {
           runtime.signal.throwIfAborted();
           runtime.report(error);

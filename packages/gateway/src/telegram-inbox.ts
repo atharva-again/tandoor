@@ -3,13 +3,14 @@ import { defineDoc, defineDocFamily, defineTask, type ConversationId, type TaskI
 import { status as grpcStatus } from "@grpc/grpc-js";
 import { isAdmitted, type AgentMessage } from "../../shared/src/grpc.js";
 import { isAgentResponse, restoreAttachment, storeAttachment, type ResponseAttachment } from "../../shared/src/agent-response.js";
-import { isRecord, isScheduledWorkTarget } from "../../shared/src/schedule-model.js";
+import { isRecord, isScheduledWorkTarget, scheduledWorkOwnerKey } from "../../shared/src/schedule-model.js";
 import { conversationKey, type TelegramMessageIdentity } from "../../shared/src/scope.js";
 import type { GatewayWorkStore } from "./gateway-work-store.js";
 import { queueResponseDelivery, type ResponseDeliveryTask } from "./telegram-delivery-task.js";
 import type { ReplyInput, TelegramReplyTask } from "./telegram-replies.js";
 import { downloadTelegramAttachment, TELEGRAM_ATTACHMENT_BYTES, type TelegramAttachmentRef } from "./telegram-base.js";
 import { telegramIdentityForTarget, telegramTarget } from "./telegram-destination.js";
+import { ScheduleTimeZone } from "./schedule-state.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import { unary, type ConnectWorker } from "./worker-client.js";
 import type { VoiceJobOperation } from "./voice-job-client.js";
@@ -295,7 +296,11 @@ export function createTelegramAdmissionTask(
         let failureMessage: string | undefined;
         try {
           const worker = await connectWorker(target.scope);
-          const message = { ...pending.message, attachments: pending.message.attachments.map(restoreAttachment) };
+          const timeZone = (await runtime.snapshot(ScheduleTimeZone, scheduledWorkOwnerKey(target), context))?.timeZone;
+          const message = {
+            ...pending.message, attachments: pending.message.attachments.map(restoreAttachment),
+            ...(timeZone ? { timeZone } : {}),
+          };
           const receipt = await unary(
             worker, "admitMessage", { message, onlyIfIdle: false }, { signal: runtime.signal, timeoutMs: 17 * 60_000 },
           );

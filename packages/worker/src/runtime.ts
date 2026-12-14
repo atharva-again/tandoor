@@ -43,6 +43,7 @@ import {
 import { createSchedulingExtension } from "./scheduling.js";
 import { createWebTools } from "./web.js";
 import { createResponseSnapshotExtension } from "./response-snapshot.js";
+import { TimeContext } from "./time-context.js";
 import { McpRuntime } from "./mcp.js";
 
 const TELEGRAM_AGENT_INSTRUCTIONS = [
@@ -121,6 +122,7 @@ export class DurableWorkerRuntime {
       registry.install(GogAgentGuidance);
       registry.install(defineExtension({ name: "tandoor-messages", tasks: [AdvanceInboxAfterStop] }));
       registry.install(createResponseSnapshotExtension(workspaceRoot));
+      registry.install(TimeContext);
       const scheduling = createSchedulingExtension({
         integrationClient,
       });
