@@ -13,9 +13,9 @@ import {
   type HookApi,
   type RunSummary,
 } from "@earendil-works/pi-durable";
-import { storeAttachment, type AgentResponse } from "../../shared/src/agent-response.js";
+import { storeAttachment, type AgentResponse, type ResponseButton } from "../../shared/src/agent-response.js";
 import { extractWorkspaceMedia } from "./media.js";
-import { choicesFromEntry, offerReplyChoices } from "./reply-choices.js";
+import { attachButtons, buttonsFromEntry } from "./response-buttons.js";
 
 export const MessageResponse = defineDocFamily<{
   response: AgentResponse | null;
@@ -53,7 +53,7 @@ function answerText(entry: EntryRecord | undefined): string {
 
 function createAnswerSnapshotTask(workspace: string) {
   return defineTask<
-    { requestId: string; answer: EntryId; choices?: string[] },
+    { requestId: string; answer: EntryId } & Pick<AgentResponse, "buttons" | "choices">,
     { phase: "snapshot" },
     null
   >({
@@ -61,8 +61,9 @@ function createAnswerSnapshotTask(workspace: string) {
     version: 1,
     initial: () => ({ phase: "snapshot" }),
     phases: {
-      snapshot: async (task, runtime, context) => {
-        const existing = await runtime.snapshot(MessageResponse, task.conversationId, task.input.requestId, context);
+      snapshot: async ({ conversationId, input }, runtime, context) => {
+        const { requestId, answer: answerId, ...actions } = input;
+        const existing = await runtime.snapshot(MessageResponse, conversationId, requestId, context);
         if (existing?.response) {
           await runtime.commit(() => ({
             status: "terminal",
@@ -71,7 +72,7 @@ function createAnswerSnapshotTask(workspace: string) {
           return;
         }
 
-        const text = answerText(await runtime.entry(AssistantEntry, task.input.answer, context));
+        const text = answerText(await runtime.entry(AssistantEntry, answerId, context));
         const media = await extractWorkspaceMedia(text, workspace);
         const answer = media.text.trim();
         const response: AgentResponse = {
@@ -80,10 +81,10 @@ function createAnswerSnapshotTask(workspace: string) {
             ...media.errors.map((error) => `File delivery failed: ${error}`),
           ].filter(Boolean).join("\n\n"),
           attachments: media.attachments.map(storeAttachment),
-          ...(answer && task.input.choices ? { choices: task.input.choices } : {}),
+          ...(answer ? actions : {}),
         };
         await runtime.commit(async (tx) => {
-          const doc = await tx.doc(MessageResponse, task.conversationId, task.input.requestId, null);
+          const doc = await tx.doc(MessageResponse, conversationId, requestId, null);
           doc.response ??= response;
           return { status: "terminal", outcome: { status: "completed", result: null } };
         }, context);
@@ -105,7 +106,7 @@ async function snapshotRunResponses(
   task: ReturnType<typeof createAnswerSnapshotTask>,
 ) {
   const requests: string[] = [];
-  let choices: string[] | undefined;
+  let buttons: ResponseButton[] | undefined;
   let cursor: Cursor | undefined;
   do {
     const page = await api.entries(
@@ -117,14 +118,14 @@ async function snapshotRunResponses(
     for (const entry of page.items) {
       const requestId = requestIdFromEntry(entry);
       if (requestId) requests.push(requestId);
-      choices = choicesFromEntry(entry) ?? choices;
+      buttons = buttonsFromEntry(entry) ?? buttons;
     }
     cursor = page.next;
   } while (cursor !== undefined);
 
   return {
     tasks: requests.map((requestId) =>
-      hookTask(task, { requestId, answer: run.answer, ...(choices?.length ? { choices } : {}) }),
+      hookTask(task, { requestId, answer: run.answer, ...(buttons?.length ? { buttons } : {}) }),
     ),
   };
 }
@@ -133,7 +134,7 @@ export function createResponseSnapshotExtension(workspace: string) {
   const task = createAnswerSnapshotTask(workspace);
   return defineExtension({
     name: "tandoor-response-snapshots",
-    tools: [offerReplyChoices],
+    tools: [attachButtons],
     tasks: [task],
     hooks: [hook(GenerationTask, {
       afterRun: (run, api, context) => snapshotRunResponses(run, api, context, task),

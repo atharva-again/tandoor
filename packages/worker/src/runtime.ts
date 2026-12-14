@@ -45,6 +45,7 @@ import { createWebTools } from "./web.js";
 import { createResponseSnapshotExtension } from "./response-snapshot.js";
 import { TimeContext } from "./time-context.js";
 import { McpRuntime } from "./mcp.js";
+import { MetakipAgentGuidance } from "./metakip-guidance.js";
 
 const TELEGRAM_AGENT_INSTRUCTIONS = [
   "Tandoor Telegram delivery rules:",
@@ -54,7 +55,7 @@ const TELEGRAM_AGENT_INSTRUCTIONS = [
   "The Telegram adapter removes each marker from the visible reply and sends the referenced file.",
 ].join(" ");
 const WRITING_INSTRUCTION = "Do not use em dashes";
-const PROACTIVITY_INSTRUCTION = [
+const LEGACY_PROACTIVITY_INSTRUCTION = [
   "Answer the user's request completely. Then identify the single next action that would most advance their goal.",
   "When a tap can start a useful next step with no setup question, attach a button for it and a decline.",
   "For that offer, the quick-reply tool is required: give one action that needs no more information and one decline.",
@@ -64,6 +65,18 @@ const PROACTIVITY_INSTRUCTION = [
   "Before finishing, make this decision explicitly: if there is an obvious worthwhile activity you can start with the user right now, offer it through the tool.",
   "Do not omit an eligible offer just because your main answer is complete.",
   "If there is no such activity or the user opted out, stop.",
+].join(" ");
+const LEGACY_SINGLE_FOLLOW_UP_INSTRUCTION = [
+  "Answer the user's request completely. Offer a follow-up only if it would clearly help the user.",
+  "If a single tap can start that follow-up without a setup question, use offer_reply_choices with one short action label.",
+  "Do not add a decline button such as 'Not now'; the user can ignore the offer.",
+  "If there is no clearly useful follow-up or the user opted out, simply answer.",
+].join(" ");
+const PROACTIVITY_INSTRUCTION = [
+  "Answer the user's request completely. Offer a follow-up only if it would clearly help the user.",
+  "If a single tap can start that follow-up without a setup question, include a reply button with one short action label in your attach_buttons call.",
+  "When attaching both links and replies, include all buttons in one call. Do not add a decline button such as 'Not now'.",
+  "If there is no clearly useful follow-up or the user opted out, do not add a follow-up button.",
 ].join(" ");
 
 interface ConversationIndex {
@@ -132,6 +145,7 @@ export class DurableWorkerRuntime {
       registry.install(CodingTools);
       registry.install(createCodemodeExtension({ sandbox: codemodeSandbox }));
       registry.install(GogAgentGuidance);
+      registry.install(MetakipAgentGuidance);
       registry.install(defineExtension({ name: "tandoor-messages", tasks: [AdvanceInboxAfterStop] }));
       registry.install(createResponseSnapshotExtension(workspaceRoot));
       registry.install(TimeContext);
@@ -401,6 +415,8 @@ export class DurableWorkerRuntime {
             !instruction.startsWith("Tandoor Codex image generation:") &&
             !instruction.startsWith("Tandoor Google Workspace access:") &&
             !instruction.startsWith("Tandoor proactive follow-ups:") &&
+            instruction !== LEGACY_PROACTIVITY_INSTRUCTION &&
+            instruction !== LEGACY_SINGLE_FOLLOW_UP_INSTRUCTION &&
             instruction !== "Be proactive"
           );
         const currentInstructions = paragraphs.join("\n\n");

@@ -1,6 +1,6 @@
 import { decodeEvent, workerMetadata, type MessageReference, type WireAgentEvent, type WorkerClient } from "../../shared/src/grpc.js";
 import type { CallOptions, ClientUnaryCall, Metadata, requestCallback } from "@grpc/grpc-js";
-import { isReplyChoices, RESPONSE_LIMITS, storeAttachment, type AgentResponse } from "../../shared/src/agent-response.js";
+import { isReplyChoices, isResponseButtons, RESPONSE_LIMITS, storeAttachment, type AgentResponse } from "../../shared/src/agent-response.js";
 import type { WorkerScope } from "../../shared/src/scope.js";
 
 export type ConnectWorker = (scope: WorkerScope) => Promise<WorkerClient>;
@@ -76,6 +76,7 @@ export async function collectResponse(
         case "completed":
           completed = true;
           response.text = event.data.text;
+          if (isResponseButtons(event.data.buttons)) response.buttons = event.data.buttons;
           if (isReplyChoices(event.data.choices)) response.choices = event.data.choices;
           break;
       }

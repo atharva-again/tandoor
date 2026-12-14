@@ -111,8 +111,8 @@ export function createTelegramReplyTask(
           }),
         };
         let spokenText = "";
-        // Questions with reply choices need a text message; normal audio playback stays available.
-        if (voiceReplyTask && input.voiceResponse && !response.choices) {
+        // Button-bearing answers need a text message; normal audio playback stays available.
+        if (voiceReplyTask && input.voiceResponse && !response.choices && !response.buttons) {
           try { spokenText = speechText(response.text); }
           catch (error) { runtime.report(error); }
         }
