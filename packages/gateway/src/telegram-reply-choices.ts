@@ -1,6 +1,5 @@
 import { defineDocFamily, type Tx } from "@earendil-works/pi-durable";
 import type { TelegramMessageIdentity } from "../../shared/src/scope.js";
-import type { InlineKeyboardMarkup } from "./telegram-base.js";
 
 const ttlMs = 24 * 60 * 60_000;
 export const replyChoiceCallback = /^td-reply:([a-f0-9]{24}):([0-3])$/;
@@ -38,9 +37,4 @@ export async function takeReplyChoice(
   state.offer = null;
   if (now >= offer.expiresAt) return;
   return `${choice}\n\n(Selected in reply to this message from Tandoor: ${JSON.stringify(offer.question)})`;
-}
-
-export function replyChoiceMarkup(offer: ReplyChoiceOffer, existing?: InlineKeyboardMarkup): InlineKeyboardMarkup {
-  const rows = offer.choices.map((text, index) => [{ text, callback_data: `td-reply:${offer.token}:${index}` }]);
-  return { inline_keyboard: [...rows, ...(existing?.inline_keyboard ?? [])] };
 }

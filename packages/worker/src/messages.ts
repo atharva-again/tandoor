@@ -104,7 +104,7 @@ export class WorkerMessages {
     reference: MessageReference,
     onTextUpdate: (text: string) => void,
     signal: AbortSignal,
-  ): Promise<{ text: string; attachments: TelegramAttachment[]; choices?: string[] }> {
+  ): Promise<Omit<AgentResponse, "attachments"> & { attachments: TelegramAttachment[] }> {
     const { conversation, record } = await this.find(reference);
     if (!record) throw new Error("This message has not been admitted.");
     const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
@@ -136,8 +136,8 @@ export class WorkerMessages {
       }
       const saved = await this.harness.snapshot(MessageResponse, conversation.id, reference.requestId, context);
       if (saved?.response) {
-        const { text, attachments, choices } = saved.response;
-        return { text, attachments: attachments.map(restoreAttachment), ...(choices ? { choices } : {}) };
+        const { attachments, ...response } = saved.response;
+        return { ...response, attachments: attachments.map(restoreAttachment) };
       }
       const input = await conversation.commit((tx) => tx.entry(settled.entry), context);
       if (input?.data && typeof input.data === "object" && !Array.isArray(input.data) && input.data.responseSnapshot === true) {

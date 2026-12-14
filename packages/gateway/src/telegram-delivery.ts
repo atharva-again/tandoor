@@ -1,14 +1,14 @@
 import { InputFile } from "grammy";
 import { randomBytes } from "node:crypto";
 import type { AbortSignal as TelegramSignal } from "abort-controller";
-import { RESPONSE_LIMITS, type AgentResponse, type ResponseAttachment } from "../../shared/src/agent-response.js";
+import { RESPONSE_LIMITS, type AgentResponse, type ResponseAttachment, type ResponseButton } from "../../shared/src/agent-response.js";
 import { splitTelegramText } from "./telegram-message-formatting.js";
 import { safeTelegramFilename, type HearMessageOptions, type InlineKeyboardMarkup } from "./telegram-base.js";
 import type { ResponseDeliveryAddress } from "./telegram-delivery-task.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
 import type { ScheduledWorkTarget } from "../../shared/src/schedule-model.js";
 import type { TelegramUI } from "./telegram-ui.js";
-import { replyChoiceMarkup, type ReplyChoiceOffer } from "./telegram-reply-choices.js";
+import type { ReplyChoiceOffer } from "./telegram-reply-choices.js";
 import {
   formatRejected, mediaRejected, messageNotEditable, messageNotModified, telegramBadRequest, withTelegramDeadline,
 } from "./telegram-send-policy.js";
@@ -23,7 +23,7 @@ type MediaGroup =
   | { group: "visual"; files: MediaRun<"photo" | "video"> }
   | { group: "document"; files: MediaRun<"document"> };
 type TextPart = { kind: "text"; text: string };
-type TextOperation = TextPart & { replay: "retry"; offer?: ReplyChoiceOffer };
+type TextOperation = TextPart & { replay: "retry"; offer?: ReplyChoiceOffer; buttons?: ResponseButton[] };
 type AlbumPart = { kind: "album" } & MediaGroup;
 type FileOperation = { kind: "file"; file: MediaItem<SingleMediaType>; replay: "retry" | "once" };
 export type LegacyTelegramDeliveryPart =
@@ -76,14 +76,18 @@ export class TelegramDelivery {
     return this.ui.isAllowed(telegramIdentityForTarget(target));
   }
 
-  plan({ text, attachments, choices }: AgentResponse, mode: "legacy" | "grouped"): TelegramDeliveryOperation[] {
+  plan({ text, attachments, choices, buttons }: AgentResponse, mode: "legacy" | "grouped"): TelegramDeliveryOperation[] {
     // Legacy checkpoints count these exact text chunks followed by individual files.
     const grouped = mode === "grouped";
     const textParts: TextOperation[] = text.trim()
       ? splitTelegramText(text).map((text) => ({ kind: "text", text, replay: "retry" }))
       : [];
     const lastText = textParts.at(-1);
-    if (choices && lastText) lastText.offer = { token: randomBytes(12).toString("hex"), choices };
+    if (lastText) {
+      if (buttons) lastText.buttons = buttons;
+      const labels = buttons ? buttons.flatMap((button) => button.type === "reply" ? [button.label] : []) : choices;
+      if (labels?.length) lastText.offer = { token: randomBytes(12).toString("hex"), choices: labels };
+    }
     const parts: TelegramDeliveryOperation[] = textParts;
     // Group only consecutive compatible files, preserving the worker's attachment order.
     let open: { media: MediaGroup; bytes: number } | undefined;
@@ -132,7 +136,21 @@ export class TelegramDelivery {
     const { chatId } = telegramIdentityForTarget(input.target);
     const { api } = this.ui.bot;
     if (part.kind === "text") {
-      const options = part.offer ? { reply_markup: replyChoiceMarkup(part.offer, this.playback?.reply_markup) } : this.playback;
+      const { offer } = part;
+      const buttons = part.buttons ?? offer?.choices.map((label) => ({ type: "reply" as const, label })) ?? [];
+      const rows: InlineKeyboardMarkup["inline_keyboard"] = [];
+      // Callback indexes count only replies, not URL buttons.
+      let replyIndex = 0;
+      for (const button of buttons) {
+        if (button.type === "url") rows.push([{ text: button.label, url: button.url }]);
+        else {
+          const index = replyIndex++;
+          const text = offer?.choices[index];
+          if (offer && text) rows.push([{ text, callback_data: `td-reply:${offer.token}:${index}` }]);
+        }
+      }
+      rows.push(...(this.playback?.reply_markup.inline_keyboard ?? []));
+      const options = rows.length ? { reply_markup: { inline_keyboard: rows } } : undefined;
       return (signal) => this.sendAnswer(chatId, input, part.text, editPreview, options, signal);
     }
 
