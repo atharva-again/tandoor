@@ -24,7 +24,7 @@ import { OAuthCallbackServer } from "./oauth-callback-server.js";
 import { TelegramLoginCoordinator } from "./telegram-login-coordinator.js";
 import { TelegramMessageHandler } from "./telegram-message-handler.js";
 import { TelegramReceiptWriteFailed } from "./telegram-receipt.js";
-import { createTelegramReplyTask } from "./telegram-replies.js";
+import { createTelegramReplyTask, createTelegramStopTask, registerTelegramGenerationStop } from "./telegram-replies.js";
 import { createTelegramAdmissionTask, createTelegramTranscriptionTask, TelegramInbox } from "./telegram-inbox.js";
 import { createScheduledWorkTask } from "./scheduled-work-task.js";
 import { TelegramScheduledWorkAdapter } from "./telegram-scheduled-work-adapter.js";
@@ -106,16 +106,18 @@ export class TelegramGateway {
     const scheduleTask = createScheduledWorkTask(scheduleAdapter, deliveryTask);
     const web = new ContextWebService(config.contextDevApiKey);
     services.set("context_web", (_scope, request, signal) => web.execute(request.integrationId, request.operation, request.payloadJson, signal));
-    const replyTask = createTelegramReplyTask(ui, connectWorker, deliveryTask, newVoiceReplies);
+    const stopTask = createTelegramStopTask(ui, connectWorker);
+    const replyTask = createTelegramReplyTask(ui, connectWorker, deliveryTask, stopTask, config.telegramNativeStop, newVoiceReplies);
     const transcriptionTask = createTelegramTranscriptionTask(
       ui, createVoiceTranscriber((scope) => workers.getVoiceConnection("stt", scope)),
     );
     const admissionTask = createTelegramAdmissionTask(ui, connectWorker, replyTask, deliveryTask, transcriptionTask);
     const store = await GatewayWorkStore.open(config.dataDir, [defineExtension({
       name: "tandoor-gateway-work",
-      tasks: [scheduleTask, admissionTask, transcriptionTask, replyTask, voiceReplyTask, readMoreTask, expireVoiceReplyText, deliveryTask],
+      tasks: [scheduleTask, admissionTask, transcriptionTask, replyTask, stopTask, voiceReplyTask, readMoreTask, expireVoiceReplyText, deliveryTask],
     })]);
     try {
+      registerTelegramGenerationStop(ui, store);
       registerVoiceReadMore(ui, store, readMoreTask);
       registerHearMessage(ui, store, newVoiceReplies);
       const schedules = new ScheduleService(store, scheduleTask, scheduleAdapter);
@@ -188,7 +190,7 @@ export class TelegramGateway {
   /** Acknowledge updates only on the next poll, after their handlers have finished successfully. */
   private async pollUpdates(controller: AbortControllerPolyfill): Promise<void> {
     let offset: number | undefined;
-    const allowedUpdates = ["message", "callback_query"] as const;
+    const allowedUpdates = ["message", "callback_query", "stopped_message_generation"] as const;
 
     while (!controller.signal.aborted) {
       let updates: Update[];

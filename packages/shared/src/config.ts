@@ -16,6 +16,7 @@ export const FIXED_THINKING_LEVEL = "high" as const;
 
 export interface TandoorConfig {
   telegramBotToken: string;
+  telegramNativeStop: boolean;
   allowedUserIds: ReadonlySet<string>;
   dataDir: string;
   workerImage: string;
@@ -177,6 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
 
   return {
     telegramBotToken,
+    telegramNativeStop: env.TANDOOR_TELEGRAM_NATIVE_STOP?.trim() === "1",
     allowedUserIds,
     dataDir: resolve(env.TANDOOR_DATA_DIR ?? join(homedir(), ".local", "share", "tandoor")),
     workerImage: env.TANDOOR_WORKER_IMAGE?.trim() || "localhost/tandoor-worker:dev",
