@@ -42,6 +42,7 @@ message AgentMessage {
   int64 timestamp_ms = 8;
   repeated TelegramAttachment attachments = 9;
   string channel = 10;
+  optional string time_zone = 11;
 }
 
 message TelegramAttachment {
@@ -240,6 +241,7 @@ message TextUpdate {
 
 message Completed {
   string text = 1;
+  repeated string choices = 2;
 }
 
 message Failed {

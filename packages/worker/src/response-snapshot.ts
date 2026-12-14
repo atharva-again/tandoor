@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { storeAttachment, type AgentResponse } from "../../shared/src/agent-response.js";
 import { extractWorkspaceMedia } from "./media.js";
+import { choicesFromEntry, offerReplyChoices } from "./reply-choices.js";
 
 export const MessageResponse = defineDocFamily<{
   response: AgentResponse | null;
@@ -52,7 +53,7 @@ function answerText(entry: EntryRecord | undefined): string {
 
 function createAnswerSnapshotTask(workspace: string) {
   return defineTask<
-    { requestId: string; answer: EntryId },
+    { requestId: string; answer: EntryId; choices?: string[] },
     { phase: "snapshot" },
     null
   >({
@@ -72,12 +73,14 @@ function createAnswerSnapshotTask(workspace: string) {
 
         const text = answerText(await runtime.entry(AssistantEntry, task.input.answer, context));
         const media = await extractWorkspaceMedia(text, workspace);
+        const answer = media.text.trim();
         const response: AgentResponse = {
           text: [
-            media.text.trim(),
+            answer,
             ...media.errors.map((error) => `File delivery failed: ${error}`),
           ].filter(Boolean).join("\n\n"),
           attachments: media.attachments.map(storeAttachment),
+          ...(answer && task.input.choices ? { choices: task.input.choices } : {}),
         };
         await runtime.commit(async (tx) => {
           const doc = await tx.doc(MessageResponse, task.conversationId, task.input.requestId, null);
@@ -102,6 +105,7 @@ async function snapshotRunResponses(
   task: ReturnType<typeof createAnswerSnapshotTask>,
 ) {
   const requests: string[] = [];
+  let choices: string[] | undefined;
   let cursor: Cursor | undefined;
   do {
     const page = await api.entries(
@@ -113,13 +117,14 @@ async function snapshotRunResponses(
     for (const entry of page.items) {
       const requestId = requestIdFromEntry(entry);
       if (requestId) requests.push(requestId);
+      choices = choicesFromEntry(entry) ?? choices;
     }
     cursor = page.next;
   } while (cursor !== undefined);
 
   return {
     tasks: requests.map((requestId) =>
-      hookTask(task, { requestId, answer: run.answer }),
+      hookTask(task, { requestId, answer: run.answer, ...(choices?.length ? { choices } : {}) }),
     ),
   };
 }
@@ -128,6 +133,7 @@ export function createResponseSnapshotExtension(workspace: string) {
   const task = createAnswerSnapshotTask(workspace);
   return defineExtension({
     name: "tandoor-response-snapshots",
+    tools: [offerReplyChoices],
     tasks: [task],
     hooks: [hook(GenerationTask, {
       afterRun: (run, api, context) => snapshotRunResponses(run, api, context, task),

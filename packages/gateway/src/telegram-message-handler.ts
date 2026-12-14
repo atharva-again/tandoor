@@ -2,13 +2,15 @@ import type { Context } from "grammy";
 import type { TelegramAttachment } from "../../shared/src/grpc.js";
 import { conversationKey, type TelegramMessageIdentity } from "../../shared/src/scope.js";
 import {
-  mediaDescription, messageText, parseCommand, senderName, telegramAttachmentRef, telegramAttachments, telegramIdentity,
+  callbackIdentity, mediaDescription, messageText, parseCommand, senderName, telegramAttachmentRef, telegramAttachments, telegramIdentity,
 } from "./telegram-base.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import type { TelegramGoogleAuth } from "./telegram-google-auth.js";
 import type { TelegramCommands } from "./telegram-commands.js";
 import type { TelegramInbox } from "./telegram-inbox.js";
 import { TelegramReceiptWriteFailed } from "./telegram-receipt.js";
+import { replyChoiceCallback } from "./telegram-reply-choices.js";
+import { withTelegramDeadline } from "./telegram-send-policy.js";
 
 /** Decode transport input, route commands, then await durable admission. No execution queue lives here. */
 export class TelegramMessageHandler {
@@ -19,6 +21,37 @@ export class TelegramMessageHandler {
     commands: TelegramCommands;
     inbox: TelegramInbox;
   }) {}
+
+  async handleReplyChoice(ctx: Context): Promise<void> {
+    const query = ctx.callbackQuery;
+    const callback = callbackIdentity(ctx);
+    const match = replyChoiceCallback.exec(query?.data ?? "");
+    if (!query || !match || !callback || !this.options.ui.isAllowed(callback.identity)) {
+      await withTelegramDeadline((signal) => ctx.answerCallbackQuery({}, signal)).catch(() => undefined);
+      return;
+    }
+    const { identity, messageId } = callback;
+    let accepted: boolean;
+    try {
+      accepted = await this.options.inbox.acceptChoice(identity, senderName(ctx), query.id, match[1]!, Number(match[2]));
+    } catch (error) {
+      throw new TelegramReceiptWriteFailed("Could not durably accept the Telegram reply choice.", { cause: error });
+    }
+    const message = query.message;
+    const rows = message && "reply_markup" in message ? message.reply_markup?.inline_keyboard : undefined;
+    await Promise.all([
+      withTelegramDeadline((signal) => ctx.answerCallbackQuery(
+        accepted ? {} : { text: "These choices are no longer active. You can still type a reply." }, signal,
+      )).catch(() => undefined),
+      rows && withTelegramDeadline((signal) => ctx.api.editMessageReplyMarkup(identity.chatId, messageId, {
+        reply_markup: {
+          inline_keyboard: rows.map((row) => row.filter((button) =>
+            !("callback_data" in button && replyChoiceCallback.test(button.callback_data)),
+          )).filter((row) => row.length > 0),
+        },
+      }, signal)).catch(() => undefined),
+    ]);
+  }
 
   async handleMessageUpdate(ctx: Context): Promise<void> {
     const { ui, google, inbox, commands } = this.options;

@@ -45,6 +45,14 @@ rather than sending the reply again. Text input continues to receive text replie
 Tap **Hear This Message** on a text reply to get a voice note threaded under
 that message. The button is removed once Telegram confirms the voice note was
 sent. For replies split across several messages, each button reads its own part.
+
+When a question has a few useful answers, the agent can add quick-reply
+buttons, such as **10:00 AM** and **11:00 AM** for a daily brief. Tapping sends
+the visible choice as a reply; you can always type a different answer instead.
+Only the latest set of choices remains active, for up to 24 hours.
+Tandoor can also offer a useful next step after answering, such as making a
+packing checklist or setting a reminder for a deadline you mentioned. An offer
+does not start background work: you review and confirm the setup first.
 If transcription fails, the user is asked to
 send the message as text instead. Temporary input audio is removed after
 transcription. STT initializes its model on startup; the TTS service starts on
@@ -66,9 +74,11 @@ The existing OpenAI Codex subscription credential is shared by all isolated
 workers; users are never asked to sign in. All conversations use the fixed
 `openai-codex/gpt-6-luna` model with high
 thinking. Provider, model, scoped-model, and thinking selection commands are
-not available. While the agent is working, its Telegram preview has a **Stop**
-button that aborts the current conversation run. Agent text streams into that
-editable preview, then renders its final response with Telegram rich Markdown.
+not available. While the agent is working, one **Thinking…** message streams
+the response and shows a red **Stop** button underneath. The finished response
+uses Telegram rich Markdown. Set `TANDOOR_TELEGRAM_NATIVE_STOP=1` to use a
+Telegram draft with the client-controlled Stop button instead; if Telegram
+rejects drafts, Tandoor uses the editable message.
 `/session` also uses rich Markdown formatting. OpenAI sign-in uses a browser flow.
 If sign in redirects to an error page, paste the full URL into the private bot
 chat. Tandoor deletes that reply after forwarding it.
@@ -94,6 +104,17 @@ daily local times, and five-field cron expressions. For clock-time schedules,
 the agent asks for a city only when needed and saves the resulting IANA time
 zone for later use. Recurring schedules can also have a duration, after which
 they stop automatically.
+
+New watches default to quiet delivery, while requested reports still arrive
+after each run. A successful check with nothing to report sends no message.
+`/scheduled` shows the last check and whether it succeeded. Quiet watches can
+record a first-check baseline or stop after the first delivered match. They
+remember recently delivered finding keys so the same finding isn't sent again.
+Verified news can still be delivered when part of a check fails. Three
+consecutive incomplete checks trigger one alert until a successful check resets
+the streak, and an incomplete final check is flagged too. Existing schedules keep their current
+delivery setting unless changed with `/scheduled quiet <ID>` or
+`/scheduled every-run <ID>`.
 
 Schedules live in one durable service owned by the gateway, in
 `gateway/schedules.sqlite`, separate from individual workers. The gateway

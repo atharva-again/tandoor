@@ -11,6 +11,7 @@ import { removeWorkspaceMediaMarkers } from "./media.js";
 import { restoreAttachment, type AgentResponse } from "../../shared/src/agent-response.js";
 import { AdvanceInboxAfterStop } from "./inbox-after-stop.js";
 import { MessageResponse } from "./response-snapshot.js";
+import { inputTimeContext } from "./time-context.js";
 
 export class InvalidAgentMessage extends Error {}
 
@@ -103,7 +104,7 @@ export class WorkerMessages {
     reference: MessageReference,
     onTextUpdate: (text: string) => void,
     signal: AbortSignal,
-  ): Promise<{ text: string; attachments: TelegramAttachment[] }> {
+  ): Promise<{ text: string; attachments: TelegramAttachment[]; choices?: string[] }> {
     const { conversation, record } = await this.find(reference);
     if (!record) throw new Error("This message has not been admitted.");
     const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
@@ -135,7 +136,8 @@ export class WorkerMessages {
       }
       const saved = await this.harness.snapshot(MessageResponse, conversation.id, reference.requestId, context);
       if (saved?.response) {
-        return { text: saved.response.text, attachments: saved.response.attachments.map(restoreAttachment) };
+        const { text, attachments, choices } = saved.response;
+        return { text, attachments: attachments.map(restoreAttachment), ...(choices ? { choices } : {}) };
       }
       const input = await conversation.commit((tx) => tx.entry(settled.entry), context);
       if (input?.data && typeof input.data === "object" && !Array.isArray(input.data) && input.data.responseSnapshot === true) {
@@ -165,6 +167,8 @@ export class WorkerMessages {
     const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
       { type: "text", text: message.text || "Please inspect the attached file." },
     ];
+    const time = inputTimeContext(message, Date.now());
+    if (time) content.unshift({ type: "text", text: time });
     if (!attachments.length) return content;
     const directory = join(this.workspace, "telegram-uploads");
     await mkdir(directory, { recursive: true, mode: 0o700 });

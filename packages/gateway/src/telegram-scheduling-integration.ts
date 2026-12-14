@@ -4,6 +4,7 @@ import {
   describeSchedule,
   isRecord,
   isScheduleArgs,
+  isScheduleDeliveryPolicy,
   type ScheduledWorkOwner,
   type ScheduledWorkTarget,
 } from "../../shared/src/schedule-model.js";
@@ -88,9 +89,94 @@ function formatScheduleRows(schedules: readonly ScheduleSummary[]): string {
   if (schedules.length === 0) return "You have no scheduled work in this chat.";
   return schedules.map((item) =>
     `${item.id} · ${item.name} · ${describeSchedule(item.schedule)} · ${item.status}` +
+    (item.deliveryPolicy !== "only_on_news" ? "" : ` · quiet delivery · ${describeHealth(item.health)}`) +
     (item.nextAt === undefined ? "" : ` · next ${new Date(item.nextAt).toISOString()}`) +
     (item.retryAt === undefined ? "" : ` · delivery retry ${new Date(item.retryAt).toISOString()}`),
   ).join("\n");
+}
+
+function describeHealth(health: ScheduleSummary["health"]): string {
+  if (health?.lastCheckedAt === undefined) return "no checks recorded yet";
+  const outcome = health.outcome === "quiet" ? "nothing to report" : health.outcome === "failed" ? "incomplete" : "found something to report";
+  return `last check ${new Date(health.lastCheckedAt).toISOString()} (${outcome})` +
+    (health.outcome !== "failed" ? "" : health.lastSuccessAt === undefined ? " · no successful check recorded"
+      : ` · last successful check ${new Date(health.lastSuccessAt).toISOString()}`);
+}
+
+function displayScheduleName(name: string): string {
+  const clean = name.replace(/\s+/g, " ").trim();
+  return /^[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)+$/u.test(clean)
+    ? clean.replace(/[-_]/g, " ").replace(/(^| )\p{L}/gu, (letter) => letter.toUpperCase())
+    : clean;
+}
+
+function displayScheduleTime(timestamp: number, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone, weekday: "short", month: "short", day: "numeric",
+    hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short",
+  }).format(timestamp);
+}
+
+function displayCadence(schedule: ScheduleSummary["schedule"]): string {
+  switch (schedule.type) {
+    case "once": return "One-time reminder";
+    case "interval": {
+      const interval = schedule.intervalMinutes;
+      const quantity = interval % 1_440 === 0 ? interval / 1_440 : interval % 60 === 0 ? interval / 60 : interval;
+      const unit = interval % 1_440 === 0 ? "day" : interval % 60 === 0 ? "hour" : "minute";
+      return quantity === 1 ? `Every ${unit}` : `Every ${quantity} ${unit}s`;
+    }
+    case "daily": {
+      const [hour = 0, minute = "00"] = schedule.timeOfDay.split(":");
+      const h = Number(hour);
+      return `Every day at ${h % 12 || 12}:${minute} ${h < 12 ? "AM" : "PM"} (${schedule.timeZone})`;
+    }
+    case "cron": return `Custom schedule (${schedule.timeZone})`;
+  }
+}
+
+function formatScheduleList(schedules: readonly ScheduleSummary[], savedTimeZone?: string): string {
+  if (!schedules.length) return "You have no scheduled work in this chat.";
+  const blocks = schedules.map((item, index) => {
+    const { schedule, health } = item;
+    const timeZone = ("timeZone" in schedule ? schedule.timeZone : undefined) ?? savedTimeZone ?? "UTC";
+    const time = (value: number) => displayScheduleTime(value, timeZone);
+    const paused = item.status === "paused";
+    const quiet = item.deliveryPolicy === "only_on_news";
+    const lines = [
+      `${index + 1}. ${displayScheduleName(item.name)}`,
+      `   ${displayCadence(schedule)}${paused ? " · Paused" : ""}`,
+      ...(paused ? [] : item.nextAt !== undefined ? [`   Next: ${time(item.nextAt)}`]
+        : item.retryAt !== undefined ? [`   Delivery retry: ${time(item.retryAt)}`]
+          : ["   Run in progress or waiting to start"]),
+    ];
+    if (quiet) {
+      lines.push("   Only notifies when there’s news or checks keep failing");
+      if (item.stopAfterMatch) lines.push("   Stops after the first matching alert");
+      if (health?.lastCheckedAt === undefined) lines.push("   No checks recorded yet");
+      else {
+        const result = health.outcome === "quiet" ? "nothing to report"
+          : health.outcome === "failed" ? "incomplete" : "found something to report";
+        lines.push(`   Last check: ${time(health.lastCheckedAt)} (${result})`);
+        if (health.outcome === "failed") {
+          lines.push(health.lastSuccessAt === undefined ? "   No successful check recorded"
+            : `   Last successful check: ${time(health.lastSuccessAt)}`);
+        }
+      }
+    }
+    return lines.join("\n");
+  });
+  return ["Scheduled Work", ...blocks, "To change a schedule, just ask Tandoor and include its name."].join("\n\n");
+}
+
+function describeDelivery(policy: ScheduleSummary["deliveryPolicy"], watch?: Pick<ScheduleSummary, "initialMatch" | "stopAfterMatch">): string {
+  return policy === "only_on_news"
+    ? [
+      "Quiet delivery: I’ll message you when there’s news or after three consecutive incomplete checks. No routine “nothing new” messages. Use /scheduled to see the last check.",
+      watch?.initialMatch === "baseline" ? "The first successful check sets a starting point without sending a match alert." : "",
+      watch?.stopAfterMatch ? "The watch stops after the first matching alert is delivered." : "",
+    ].filter(Boolean).join(" ")
+    : "Delivery: Every run.";
 }
 
 function describeAction(result: ScheduleActionResult): string {
@@ -137,6 +223,7 @@ export class TelegramSchedulingIntegration {
         return {
           ...created,
           schedule: describeSchedule(created.schedule),
+          deliveryDescription: describeDelivery(created.deliveryPolicy, created),
           firstRunDescription: describeFirstRun(
             created.schedule,
             created.firstRunAt,
@@ -148,6 +235,13 @@ export class TelegramSchedulingIntegration {
         return {
           text: formatScheduleRows(await service.listSchedules(target)),
         };
+      case "set_delivery": {
+        if (typeof payload.schedule !== "string" || !payload.schedule.trim() || !isScheduleDeliveryPolicy(payload.deliveryPolicy)) {
+          throw new Error("A schedule ID or name and a delivery policy are required.");
+        }
+        const name = await service.setDeliveryPolicy(target, payload.schedule.trim(), payload.deliveryPolicy);
+        return { text: `Updated "${name}". ${describeDelivery(payload.deliveryPolicy)}` };
+      }
       case "cancel":
       case "pause":
       case "resume":
@@ -189,10 +283,16 @@ export class TelegramSchedulingIntegration {
     const [action = "", ...rest] = instructions.trim().split(/\s+/);
     const query = rest.join(" ").trim();
     if (!action) {
-      return formatScheduleRows(await service.listSchedules(owner));
+      const [schedules, timeZone] = await Promise.all([service.listSchedules(owner), service.savedTimeZone(owner)]);
+      return formatScheduleList(schedules, timeZone);
+    }
+    if ((action === "quiet" || action === "every-run") && query) {
+      const policy = action === "quiet" ? "only_on_news" : "every_run";
+      const name = await service.setDeliveryPolicy(owner, query, policy);
+      return `Updated "${name}". ${describeDelivery(policy)}`;
     }
     if (action !== "cancel" || !query) {
-      return "Use /scheduled to list work, or /scheduled cancel <ID> to cancel it.";
+      return "Use /scheduled to list work, /scheduled quiet <ID> for quiet delivery, /scheduled every-run <ID> to deliver every result, or /scheduled cancel <ID> to cancel.";
     }
     return describeAction(await service.manageSchedule("cancel", owner, query));
   }

@@ -1,8 +1,8 @@
-import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { telegramContextForRun } from "./actor-context.js";
 import type { GatewayIntegrationClient } from "./integration-client.js";
 import { parseScheduleCreated, parseScheduleText, parseScheduleTimeZone } from "../../shared/src/scheduling-contract.js";
-import { MAX_SCHEDULE_PROMPT_LENGTH, type ScheduleArgs } from "../../shared/src/schedule-model.js";
+import { MAX_SCHEDULE_PROMPT_LENGTH, type ScheduleArgs, type ScheduleDeliveryPolicy } from "../../shared/src/schedule-model.js";
 import {
   defineExtension,
   defineTool,
@@ -13,6 +13,10 @@ import type { Context } from "@earendil-works/chord/context";
 export interface SchedulingOptions {
   integrationClient: GatewayIntegrationClient;
 }
+
+const deliveryPolicy = oneOf(["every_run", "only_on_news"] as const, {
+  description: "every_run sends every result. only_on_news is for recurring watches, suppresses successful checks with nothing to report, and alerts after repeated incomplete checks.",
+});
 
 const scheduleParameters = obj({
   name: opt(str({
@@ -25,6 +29,13 @@ const scheduleParameters = obj({
     maxLength: MAX_SCHEDULE_PROMPT_LENGTH,
     description: "The work the agent should perform on each scheduled run. Preserve the user's requested task faithfully.",
   }),
+  deliveryPolicy: opt(deliveryPolicy),
+  initialMatch: opt(oneOf(["report", "baseline"] as const, {
+    description: "Quiet watches only. Use report for a condition that matters even if already true on the first check. Use baseline only for a request to report changes from the current state, so the first successful check records existing matches without notifying.",
+  })),
+  stopAfterMatch: opt(bool({
+    description: "Quiet watches only. Stop after the first successfully delivered match when the user wants one notification or has a clear one-off goal. Do not use for ongoing monitoring.",
+  })),
   type: oneOf(["once", "interval", "daily", "cron"] as const, {
     description: "Use once for a reminder, interval for elapsed-time repeats, daily for a local wall-clock time, or cron for a cron expression.",
   }),
@@ -61,13 +72,12 @@ const scheduleParameters = obj({
   })),
 });
 
-const scheduleActionParameters = obj({
-  schedule: str({
-    minLength: 1,
-    maxLength: 100,
-    description: "Schedule ID or unique schedule name returned by list_scheduled_work.",
-  }),
+const scheduleReference = str({
+  minLength: 1,
+  maxLength: 100,
+  description: "Schedule ID or unique schedule name returned by list_scheduled_work.",
 });
+const scheduleActionParameters = obj({ schedule: scheduleReference });
 
 const listParameters = obj({});
 
@@ -116,8 +126,14 @@ export function createSchedulingExtension(options: SchedulingOptions) {
 
   const createSchedule = defineTool({
     name: "schedule_work",
-    description:
+    description: [
       "Create a one-time reminder or recurring agent work in this private chat. Preserve the requested task. Use the saved time zone for local clock times; ask which city to use if none is saved, and ask about a time only when context does not resolve its ambiguity. For a specific date/time use an ISO timestamp with an explicit UTC offset; for relative times, confirm using relative wording rather than presenting UTC/server time as local time.",
+      "Separate what to check, when to check, and when to reply. If what to check is unclear, ask about that first without offering delivery choices or inventing the task. After the task is clear, ask about timing only if it still matters and is missing.",
+      "For a newly requested watch, default to only_on_news and explain it in confirmation. Checking hourly does not imply sending hourly. Use every_run for requested reports, briefs, reminders, or explicitly requested updates after every check. Follow an explicit delivery preference without asking again.",
+      "If delivery instructions conflict, do not call this tool until the user clarifies which requirement takes priority. For example, sending a message after every check conflicts with sending only on a change. For a one-time reminder, explain that quiet delivery isn't available rather than silently scheduling it if the user added a conflicting silence rule. Neither policy guarantees no messages at all; do not schedule if the user requires that.",
+      "For a condition the user wants to know about, set initialMatch to report even if the condition might already be true. Use baseline only when they want changes from the current state and do not want items that already match. For a single milestone whose first match fulfills the user's goal, or an explicit request to notify once, set stopAfterMatch to true, and confirm that the watch ends after the first alert. 'Tell me when it opens' is normally a single milestone, not a request to ignore an already-open first check. Leave stopAfterMatch unset for ongoing monitoring.",
+      "When confirming a quiet schedule, explain that no news means no routine message, repeated failures are reported, and the user can ask when it last checked or use /scheduled. An offer to set up a schedule is not permission to create it. Do not claim that listing connected accounts enumerates calendars or other resources.",
+    ].join(" "),
     parameters: scheduleParameters,
     replay: "safe",
     executionMode: "sequential",
@@ -126,7 +142,10 @@ export function createSchedulingExtension(options: SchedulingOptions) {
       return {
         output: [{
           type: "text" as const,
-          text: `Saved "${result.name}" (${result.schedule}). First run: ${result.firstRunDescription}. Schedule ID: ${result.scheduleId}.`,
+          text: [
+            `Saved "${result.name}" (${result.schedule}). First run: ${result.firstRunDescription}. Schedule ID: ${result.scheduleId}.`,
+            result.deliveryDescription,
+          ].filter(Boolean).join(" "),
         }],
         details: {
           scheduleId: result.scheduleId,
@@ -139,7 +158,7 @@ export function createSchedulingExtension(options: SchedulingOptions) {
 
   const listSchedules = defineTool({
     name: "list_scheduled_work",
-    description: "List one-time reminders and recurring agent work, including status and next run. Work queues behind a busy worker, overdue work runs when it returns online, and missed recurring runs are coalesced rather than replayed in a burst.",
+    description: "List scheduled work, including next run and the latest result for quiet checks. Use this when asked when a watch last checked or why it did not send anything. An incomplete check is not the same as a successful check with nothing to report.",
     parameters: listParameters,
     replay: "safe",
     async execute(_args: ListArgs, api, context) {
@@ -203,6 +222,21 @@ export function createSchedulingExtension(options: SchedulingOptions) {
     },
   });
 
+  const setScheduleDelivery = defineTool({
+    name: "set_schedule_delivery",
+    description: "Change an existing recurring schedule's delivery policy when its owner explicitly asks. Do not silently change an existing schedule. Confirm what quiet delivery means and how to see the last check when switching to only_on_news.",
+    parameters: obj({
+      schedule: scheduleReference,
+      deliveryPolicy,
+    }),
+    replay: "safe",
+    executionMode: "sequential",
+    async execute(args: ScheduleActionArgs & { deliveryPolicy: ScheduleDeliveryPolicy }, api, context) {
+      const result = await call("set_delivery", { ...args, schedule: args.schedule.trim() }, api, context, parseScheduleText);
+      return { output: [{ type: "text", text: result.text }] };
+    },
+  });
+
   return defineExtension({
     name: "tandoor-scheduling",
     tools: [
@@ -224,6 +258,7 @@ export function createSchedulingExtension(options: SchedulingOptions) {
         "Resume a paused schedule. If its next run time has passed, it runs once immediately.",
       ),
       setScheduleTimeZone,
+      setScheduleDelivery,
     ],
   });
 }

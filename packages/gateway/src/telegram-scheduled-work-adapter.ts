@@ -4,6 +4,7 @@ import type { ScheduledWorkInput, ScheduledWorkTarget } from "../../shared/src/s
 import { unary, collectResponse, type ConnectWorker } from "./worker-client.js";
 import type { ScheduledExecution, ScheduledWorkAdapter } from "./scheduled-work-task.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
+import { incompleteWatch, parseWatchCheck, watchRunInstructions } from "./schedule-watch-result.js";
 
 function scheduledMessageReference(input: ScheduledWorkInput, occurrenceId: string): MessageReference {
   return {
@@ -31,8 +32,10 @@ export class TelegramScheduledWorkAdapter implements ScheduledWorkAdapter {
 
   async execute(
     input: ScheduledWorkInput, occurrenceId: string, scheduledAt: number, canStart: () => Promise<boolean>, signal: AbortSignal,
+    { timeZone, baseline }: { timeZone: string | undefined; baseline: boolean },
   ): Promise<ScheduledExecution> {
     const identity = telegramIdentityForTarget(input.target);
+    const quiet = input.deliveryPolicy === "only_on_news";
     const worker = await this.options.connectWorker(input.target.scope);
     const reference = scheduledMessageReference(input, occurrenceId);
     let receipt = await unary(worker, "inspectMessage", reference, { signal });
@@ -47,16 +50,26 @@ export class TelegramScheduledWorkAdapter implements ScheduledWorkAdapter {
         onlyIfIdle: true,
         message: {
           ...reference, channel: input.target.channel,
-          text: `Scheduled work: ${input.name}\n\n${input.prompt}\n\nThis is an automated scheduled run. Do the requested work now and report the result. Do not change schedules unless explicitly requested.`,
+          text: [
+            `Scheduled work: ${input.name}\n\n${input.prompt}`,
+            quiet
+              ? watchRunInstructions(baseline)
+              : "This is an automated scheduled run. Do the requested work now and report the result. Do not change schedules unless explicitly requested.",
+          ].join("\n\n"),
           attachments: [], senderId: input.target.actorId, senderName: input.target.senderName,
           chatId: String(identity.chatId),
           timestampMs: scheduledAt,
+          ...(timeZone ? { timeZone } : {}),
         },
       }, { signal });
     }
     if (receipt.status === "busy") return { status: "busy" };
     if (!isAdmitted(receipt)) throw new Error(`The worker did not admit the scheduled occurrence (${receipt.status}).`);
-    return { status: "completed", response: await collectResponse(worker, reference, signal) };
+    if (quiet && receipt.status === "unanswered") return incompleteWatch;
+    const { status, response } = await collectResponse(worker, reference, signal);
+    if (!quiet) return { status: "completed", response };
+    const check = status === "completed" ? parseWatchCheck(response.text) : undefined;
+    return check ? { status: "checked", check, attachments: response.attachments } : incompleteWatch;
   }
 
   async cancel(input: ScheduledWorkInput, occurrenceId: string): Promise<void> {

@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { TaskId, Tx } from "@earendil-works/pi-durable";
 import {
   createScheduledWorkInput, isScheduleArgs, isScheduledWorkTarget, scheduledTaskState, scheduledWorkOwnerKey, validateTimeZone,
-  type Schedule, type ScheduleArgs, type ScheduledWorkInput, type ScheduledWorkOwner, type ScheduledWorkTarget,
+  type Schedule, type ScheduleArgs, type ScheduleDeliveryPolicy, type ScheduledWorkInput, type ScheduledWorkOwner, type ScheduledWorkTarget,
 } from "../../shared/src/schedule-model.js";
 import type { GatewayWorkStore } from "./gateway-work-store.js";
 import type { ScheduledWorkAdapter, ScheduledWorkTask } from "./scheduled-work-task.js";
@@ -10,7 +10,7 @@ import { migrateSchedules } from "./schedule-migration.js";
 import {
   FinishedSchedule, ScheduleBook, ScheduleCatalog, ScheduleRequest, ScheduleTimeZone,
   finishedScheduleKey, rememberFinished, revokeSchedules, scheduleBookKey, scheduleCreation,
-  type ScheduleBookData, type ScheduleCreation, type ScheduleEntry,
+  type ScheduleBookData, type ScheduleCreation, type ScheduleEntry, type ScheduleHealth,
 } from "./schedule-state.js";
 
 const MAX_ACTIVE_SCHEDULES = 50;
@@ -26,6 +26,10 @@ export type ScheduleSummary = {
   status: string;
   nextAt?: number;
   retryAt?: number;
+  deliveryPolicy?: ScheduleDeliveryPolicy;
+  initialMatch?: ScheduledWorkInput["initialMatch"];
+  stopAfterMatch?: boolean;
+  health?: ScheduleHealth;
 };
 
 function ownedEntries(book: ScheduleBookData, owner: ScheduledWorkOwner): Array<[string, ScheduleEntry]> {
@@ -35,8 +39,13 @@ function ownedEntries(book: ScheduleBookData, owner: ScheduledWorkOwner): Array<
 function findSchedule(entries: Array<[string, ScheduleEntry]>, query: string): [string, ScheduleEntry] | undefined {
   const exact = entries.find(([id, entry]) => id === query || (entry.status === "active" && String(entry.taskId) === query));
   if (exact) return exact;
-  const named = entries.filter(([, entry]) => entry.input.name.toLowerCase() === query.toLowerCase());
-  return named.length === 1 ? named[0] : undefined;
+  const lowerQuery = query.toLowerCase();
+  const named = entries.filter(([, entry]) => entry.input.name.toLowerCase() === lowerQuery);
+  if (named.length) return named.length === 1 ? named[0] : undefined;
+  const normalize = (name: string) => name.replace(/[-_\s]+/g, " ").trim().toLowerCase();
+  const friendlyQuery = normalize(query);
+  const friendly = entries.filter(([, entry]) => normalize(entry.input.name) === friendlyQuery);
+  return friendly.length === 1 ? friendly[0] : undefined;
 }
 
 function enforceCapacity(entries: Array<[string, ScheduleEntry]>): void {
@@ -95,16 +104,22 @@ export class ScheduleService {
     return this.store.harness.commit(async (tx) => {
       const book = await tx.doc(ScheduleBook, scheduleBookKey(owner), null);
       const summaries = await Promise.all(ownedEntries(book, owner).map(async ([id, entry]): Promise<ScheduleSummary | undefined> => {
-        const { name, schedule } = entry.input;
-        if (entry.status === "paused") return { id, name, schedule: { ...schedule }, status: "paused", nextAt: entry.nextRunAt };
+        const { name, schedule, deliveryPolicy, initialMatch, stopAfterMatch } = entry.input;
+        const common = {
+          id, name, schedule: { ...schedule },
+          ...(deliveryPolicy ? { deliveryPolicy } : {}),
+          ...(initialMatch ? { initialMatch } : {}),
+          ...(stopAfterMatch ? { stopAfterMatch } : {}),
+          ...(entry.health ? { health: { ...entry.health } } : {}),
+        };
+        if (entry.status === "paused") return { ...common, status: "paused", nextAt: entry.nextRunAt };
         const task = await tx.task(entry.taskId as TaskId);
         if (!task || task.state.status === "terminal") return undefined;
         const state = scheduledTaskState(task.state);
         const checkpoint = state?.checkpoint;
-        const summary: ScheduleSummary = { id, name, schedule: { ...schedule }, status: task.state.status };
+        const summary: ScheduleSummary = { ...common, status: task.state.status };
         if (checkpoint?.phase === "wait") {
-          const nextAt = state?.until ?? checkpoint.nextAt;
-          if (nextAt !== undefined) summary.nextAt = nextAt;
+          summary.nextAt = state?.until ?? checkpoint.nextAt;
         }
         if (checkpoint?.phase === "settle") {
           const delivery = await tx.task(checkpoint.deliveryTaskId as TaskId);
@@ -115,6 +130,32 @@ export class ScheduleService {
         return summary;
       }));
       return summaries.filter((summary) => summary !== undefined);
+    }, BACKGROUND_CONTEXT);
+  }
+
+  async savedTimeZone(owner: ScheduledWorkOwner): Promise<string | undefined> {
+    return (await this.store.harness.snapshot(ScheduleTimeZone, scheduledWorkOwnerKey(owner), BACKGROUND_CONTEXT))?.timeZone
+      ?? undefined;
+  }
+
+  async setDeliveryPolicy(owner: ScheduledWorkOwner, query: string, deliveryPolicy: ScheduleDeliveryPolicy): Promise<string> {
+    return this.store.harness.commit(async (tx) => {
+      const book = await tx.doc(ScheduleBook, scheduleBookKey(owner), null);
+      const match = findSchedule(await this.removeDeadTasks(tx, book, owner), query);
+      if (!match) throw new Error(`No unique schedule matched "${query}".`);
+      const [, entry] = match;
+      if (entry.input.schedule.type === "once" && deliveryPolicy === "only_on_news") {
+        throw new Error("Quiet delivery is only available for recurring checks.");
+      }
+      if ((entry.input.deliveryPolicy ?? "every_run") === deliveryPolicy) return entry.input.name;
+      if (entry.status === "active") await this.waitingRunAt(tx, entry.taskId as TaskId);
+      const { initialMatch: _initial, stopAfterMatch: _stop, ...input } = entry.input;
+      entry.input = { ...input, deliveryPolicy };
+      if (entry.health) {
+        delete entry.health.consecutiveFailures;
+        delete entry.health.failureAlertSent;
+      }
+      return entry.input.name;
     }, BACKGROUND_CONTEXT);
   }
 
@@ -135,7 +176,7 @@ export class ScheduleService {
         throw new Error(`No unique ${operation === "resume" ? "paused" : "active"} schedule matched "${query}".`);
       }
       const [id, entry] = match;
-      const { input } = entry;
+      const { input, health, seenKeys } = entry;
       const { name } = input;
       switch (operation) {
         case "cancel":
@@ -147,18 +188,22 @@ export class ScheduleService {
           };
         case "pause": {
           if (entry.status === "paused") return { result: { action: "pause", status: "already_paused", name } };
-          const task = await tx.task(entry.taskId as TaskId);
-          const state = task && scheduledTaskState(task.state);
-          if (state?.status !== "sleeping" || state.checkpoint?.phase !== "wait") {
-            throw new Error("This schedule is currently running or delivering a result. Try again after it settles.");
-          }
-          book.entries[id] = { status: "paused", input: { ...input, scheduleId: id }, nextRunAt: state.until ?? state.checkpoint.nextAt };
+          book.entries[id] = {
+            status: "paused", input: { ...input, scheduleId: id },
+            nextRunAt: await this.waitingRunAt(tx, entry.taskId as TaskId),
+            ...(health ? { health: { ...health } } : {}),
+            ...(seenKeys ? { seenKeys: [...seenKeys] } : {}),
+          };
           return { result: { action: "pause", status: "paused", name }, stop: entry.taskId as TaskId };
         }
         case "resume":
           if (entry.status !== "paused") throw new Error(`No unique paused schedule matched "${query}".`);
           enforceCapacity(entries);
-          book.entries[id] = await this.startTask(tx, { ...input, scheduleId: id, firstRunAt: entry.nextRunAt });
+          book.entries[id] = {
+            ...await this.startTask(tx, { ...input, scheduleId: id, firstRunAt: entry.nextRunAt }),
+            ...(health ? { health: { ...health } } : {}),
+            ...(seenKeys ? { seenKeys: [...seenKeys] } : {}),
+          };
           return { result: { action: "resume", status: "resumed", name, scheduleId: id } };
       }
     }, BACKGROUND_CONTEXT);
@@ -178,6 +223,15 @@ export class ScheduleService {
     return { timeZone: normalized, label: name };
   }
 
+  private async waitingRunAt(tx: Tx, id: TaskId): Promise<number> {
+    const task = await tx.task(id);
+    const state = task && scheduledTaskState(task.state);
+    if (state?.status !== "sleeping" || state.checkpoint?.phase !== "wait") {
+      throw new Error("This schedule is currently running or delivering a result. Try again after it settles.");
+    }
+    return state.until ?? state.checkpoint.nextAt;
+  }
+
   private async removeDeadTasks(tx: Tx, book: ScheduleBookData, owner: ScheduledWorkOwner) {
     const live: Array<[string, ScheduleEntry]> = [];
     for (const [id, entry] of ownedEntries(book, owner)) {
@@ -194,7 +248,7 @@ export class ScheduleService {
     return live;
   }
 
-  private async startTask(tx: Tx, input: ScheduledWorkInput): Promise<ScheduleEntry> {
+  private async startTask(tx: Tx, input: ScheduledWorkInput): Promise<Extract<ScheduleEntry, { status: "active" }>> {
     const taskId = await tx.createTask(this.task, input, {
       ownership: { kind: "conversation" }, conversationId: this.store.rootId, background: true,
     });
