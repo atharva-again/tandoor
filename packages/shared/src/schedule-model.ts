@@ -5,6 +5,12 @@ import type { WorkerScope } from "./scope.js";
 import { isAgentResponse, type AgentResponse } from "./agent-response.js";
 
 export const MAX_SCHEDULE_PROMPT_LENGTH = 8_000;
+export type ScheduleDeliveryPolicy = "every_run" | "only_on_news";
+export const isScheduleDeliveryPolicy = (value: unknown): value is ScheduleDeliveryPolicy =>
+  value === "every_run" || value === "only_on_news";
+export type ScheduleInitialMatch = "report" | "baseline";
+export type WatchOptions = { initialMatch?: ScheduleInitialMatch; stopAfterMatch?: boolean };
+export type WatchDelivery = { keys: string[]; stopAfterMatch?: boolean; failureAlert?: boolean };
 
 type RecurringDuration =
   | { durationMinutes?: never; endsAt?: never }
@@ -62,11 +68,12 @@ export function isScheduledWorkTarget(value: unknown): value is ScheduledWorkTar
   );
 }
 
-export type ScheduledWorkInput = {
+export type ScheduledWorkInput = WatchOptions & {
   /** Absent on legacy tasks; their occurrence receipts use an empty ID segment. */
   scheduleId?: string;
   name: string;
   prompt: string;
+  deliveryPolicy?: ScheduleDeliveryPolicy;
   schedule: Schedule;
   firstRunAt: number;
   createdByCallId: string;
@@ -75,9 +82,9 @@ export type ScheduledWorkInput = {
 
 export type ScheduledWorkCheckpoint =
   | { phase: "wait"; nextAt: number; runCount: number }
-  | { phase: "run"; scheduledAt: number; runCount: number }
-  | { phase: "delivery"; scheduledAt: number; runCount: number; response: AgentResponse }
-  | { phase: "settle"; scheduledAt: number; runCount: number; deliveryTaskId: number };
+  | { phase: "run"; scheduledAt: number; runCount: number; attempt?: number }
+  | { phase: "delivery"; scheduledAt: number; runCount: number; response: AgentResponse; watchDelivery?: WatchDelivery }
+  | { phase: "settle"; scheduledAt: number; runCount: number; deliveryTaskId: number; watchDelivery?: WatchDelivery };
 
 export interface ScheduledWorkResult {
   runCount: number;
@@ -97,9 +104,10 @@ export interface ScheduledTaskStateView {
   checkpoint?: ScheduledWorkCheckpoint;
 }
 
-export interface ScheduleArgs {
+export interface ScheduleArgs extends WatchOptions {
   name?: string;
   prompt: string;
+  deliveryPolicy?: ScheduleDeliveryPolicy;
   type: "once" | "interval" | "daily" | "cron";
   delayMinutes?: number;
   runAt?: string;
@@ -118,6 +126,9 @@ export function isScheduleArgs(value: unknown): value is ScheduleArgs {
     value.prompt.length <= MAX_SCHEDULE_PROMPT_LENGTH &&
     (value.name === undefined || (typeof value.name === "string" && value.name.length <= 80)) &&
     (value.type === "once" || value.type === "interval" || value.type === "daily" || value.type === "cron") &&
+    (value.deliveryPolicy === undefined ||
+      (isScheduleDeliveryPolicy(value.deliveryPolicy) && (value.type !== "once" || value.deliveryPolicy === "every_run"))) &&
+    validWatchOptions(value) &&
     (value.delayMinutes === undefined ||
       (typeof value.delayMinutes === "number" && Number.isInteger(value.delayMinutes) &&
         value.delayMinutes >= 1 && value.delayMinutes <= 525_600)) &&
@@ -136,6 +147,19 @@ export function isScheduleArgs(value: unknown): value is ScheduleArgs {
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validWatchOptions(value: Record<string, unknown>): boolean {
+  return (value.initialMatch === undefined || value.initialMatch === "report" || value.initialMatch === "baseline") &&
+    (value.stopAfterMatch === undefined || typeof value.stopAfterMatch === "boolean") &&
+    (value.deliveryPolicy === "only_on_news" || (value.initialMatch === undefined && value.stopAfterMatch === undefined));
+}
+
+function isWatchDelivery(value: unknown): value is WatchDelivery {
+  return isRecord(value) && Array.isArray(value.keys) && value.keys.length <= 20 &&
+    value.keys.every((key) => typeof key === "string" && /^[a-f0-9]{64}$/.test(key)) &&
+    (value.stopAfterMatch === undefined || typeof value.stopAfterMatch === "boolean") &&
+    (value.failureAlert === undefined || typeof value.failureAlert === "boolean");
 }
 
 function isPositiveInteger(value: unknown): value is number {
@@ -210,6 +234,9 @@ function isScheduledWorkInput(value: unknown): value is ScheduledWorkInput {
     value.prompt.length > 0 &&
     value.prompt.length <= MAX_SCHEDULE_PROMPT_LENGTH &&
     isSchedule(value.schedule) &&
+    (value.deliveryPolicy === undefined ||
+      (isScheduleDeliveryPolicy(value.deliveryPolicy) && (value.schedule.type !== "once" || value.deliveryPolicy === "every_run"))) &&
+    validWatchOptions(value) &&
     typeof value.firstRunAt === "number" &&
     Number.isFinite(value.firstRunAt) &&
     typeof value.createdByCallId === "string" &&
@@ -241,19 +268,23 @@ function parseScheduledWorkCheckpoint(value: unknown): ScheduledWorkCheckpoint |
       ? { phase: "wait", nextAt: value.nextAt, runCount: value.runCount } : undefined;
   }
   if (typeof value.scheduledAt !== "number" || !Number.isFinite(value.scheduledAt)) return undefined;
+  if (value.watchDelivery !== undefined && !isWatchDelivery(value.watchDelivery)) return undefined;
   const common = { scheduledAt: value.scheduledAt, runCount: value.runCount };
+  const metadata = value.watchDelivery === undefined ? {} : { watchDelivery: value.watchDelivery };
   switch (value.phase) {
     case "run":
-      return { phase: "run", ...common };
+      return value.attempt === undefined || isPositiveInteger(value.attempt)
+        ? { phase: "run", ...common, ...(typeof value.attempt === "number" ? { attempt: value.attempt } : {}) }
+        : undefined;
     case "deliver":
       // Version-one text-only deliveries are upgraded at the persistence boundary.
       return typeof value.text === "string"
         ? { phase: "delivery", ...common, response: { text: value.text, attachments: [] } } : undefined;
     case "delivery":
-      return isAgentResponse(value.response) ? { phase: "delivery", ...common, response: value.response } : undefined;
+      return isAgentResponse(value.response) ? { phase: "delivery", ...common, response: value.response, ...metadata } : undefined;
     case "settle":
       return typeof value.deliveryTaskId === "number" && Number.isSafeInteger(value.deliveryTaskId)
-        ? { phase: "settle", ...common, deliveryTaskId: value.deliveryTaskId } : undefined;
+        ? { phase: "settle", ...common, deliveryTaskId: value.deliveryTaskId, ...metadata } : undefined;
     default: return undefined;
   }
 }
@@ -400,6 +431,9 @@ export function createScheduledWorkInput(
     scheduleId: newScheduleId(),
     name: args.name?.trim().slice(0, 80) || prompt.slice(0, 60),
     prompt,
+    ...(args.deliveryPolicy ? { deliveryPolicy: args.deliveryPolicy } : {}),
+    ...(args.initialMatch ? { initialMatch: args.initialMatch } : {}),
+    ...(args.stopAfterMatch ? { stopAfterMatch: true } : {}),
     schedule,
     firstRunAt,
     createdByCallId,
@@ -465,6 +499,9 @@ export function scheduleInput(value: unknown): ScheduledWorkInput | undefined {
     ...(value.scheduleId ? { scheduleId: value.scheduleId } : {}),
     name: value.name,
     prompt: value.prompt,
+    ...(value.deliveryPolicy ? { deliveryPolicy: value.deliveryPolicy } : {}),
+    ...(value.initialMatch ? { initialMatch: value.initialMatch } : {}),
+    ...(value.stopAfterMatch ? { stopAfterMatch: true } : {}),
     schedule: value.schedule,
     firstRunAt: value.firstRunAt,
     createdByCallId: value.createdByCallId,

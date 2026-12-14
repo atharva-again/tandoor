@@ -95,7 +95,7 @@ export function createTelegramReplyTask(
         presenter?.start();
         try {
           const worker = await connectWorker(target.scope);
-          response = await collectResponse(worker, reference, runtime.signal, (text) => presenter?.update(text));
+          ({ response } = await collectResponse(worker, reference, runtime.signal, (text) => presenter?.update(text)));
         } catch (error) {
           runtime.signal.throwIfAborted();
           runtime.report(error);

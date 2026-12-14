@@ -2,7 +2,7 @@ import type { Context } from "grammy";
 import type { ConversationAction } from "../../shared/src/grpc.js";
 import { MCP_SIGN_IN_NAMES, type McpSignInService } from "../../shared/src/mcp-config.js";
 import { conversationKey, workerScope, type TelegramMessageIdentity } from "../../shared/src/scope.js";
-import { sendRichMarkdownMessage } from "./telegram-message-formatting.js";
+import { sendRichMarkdownMessage, splitTelegramText } from "./telegram-message-formatting.js";
 import type { HearMessageOptions } from "./telegram-base.js";
 import { unary, type ConnectWorker } from "./worker-client.js";
 import type { TelegramUI } from "./telegram-ui.js";
@@ -17,7 +17,7 @@ export const TELEGRAM_COMMANDS = [
   { command: "compact", description: "Compact Conversation Context" },
   { command: "abort", description: "Stop The Current Run" },
   { command: "session", description: "Show Session Details And Usage" },
-  { command: "scheduled", description: "View Or Cancel Scheduled Work" },
+  { command: "scheduled", description: "View And Manage Scheduled Work" },
   { command: "login_google", description: "Connect A Google Account" },
   { command: "logout_google", description: "Disconnect A Google Account" },
   { command: "cancel_google_login", description: "Cancel Google Sign-In" },
@@ -93,7 +93,10 @@ export class TelegramCommands {
     const handlers: Record<string, () => void | Promise<void>> = {
       start: () => reply("Hi! I’m Tandoor, your AI assistant in Telegram. Send a question, file, image, or a task to schedule.\n\nConnect Google Workspace with /login_google, Metakip with /login_metakip, GitHub with /login_github, or Cloudflare with /login_cloudflare. Use /help for commands."),
       help: () => reply(["Send Tandoor a private message to chat.", "", ...TELEGRAM_COMMANDS.map((item) => `/${item.command}: ${item.description}`)].join("\n")),
-      scheduled: async () => reply(await scheduling.command(workerScope(identity), identity, args)),
+      scheduled: async () => {
+        const text = await scheduling.command(workerScope(identity), identity, args);
+        for (const chunk of splitTelegramText(text)) await reply(chunk);
+      },
       login_google: async () => {
         if (!this.options.googleLoginEnabled) {
           await reply("Google sign in needs TANDOOR_GOOGLE_OAUTH_WEB_CLIENT_FILE configured. Restart Tandoor after setting it.");

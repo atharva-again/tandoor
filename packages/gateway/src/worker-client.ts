@@ -4,6 +4,7 @@ import { isReplyChoices, RESPONSE_LIMITS, storeAttachment, type AgentResponse } 
 import type { WorkerScope } from "../../shared/src/scope.js";
 
 export type ConnectWorker = (scope: WorkerScope) => Promise<WorkerClient>;
+type CollectedResponse = { status: "completed" | "failed"; response: AgentResponse };
 
 type UnaryMethod = {
   [K in keyof WorkerClient]: WorkerClient[K] extends (...args: never[]) => ClientUnaryCall ? K : never;
@@ -41,7 +42,7 @@ export async function collectResponse(
   reference: MessageReference,
   signal?: AbortSignal,
   onTextUpdate: (text: string) => void = () => {},
-): Promise<AgentResponse> {
+): Promise<CollectedResponse> {
   const stream = worker.watchMessage(reference, workerMetadata(worker));
   const cancel = () => stream.cancel();
   signal?.addEventListener("abort", cancel, { once: true });
@@ -71,7 +72,7 @@ export async function collectResponse(
         }
         case "failed":
           // Agent failures are final answers, not transport failures to retry indefinitely.
-          return { text: `Tandoor: ${event.data.message}`, attachments: [] };
+          return { status: "failed", response: { text: `Tandoor: ${event.data.message}`, attachments: [] } };
         case "completed":
           completed = true;
           response.text = event.data.text;
@@ -80,7 +81,7 @@ export async function collectResponse(
       }
     }
     if (!completed) throw new Error("Worker closed the response without a final result.");
-    return response;
+    return { status: "completed", response };
   } finally {
     signal?.removeEventListener("abort", cancel);
     stream.cancel();

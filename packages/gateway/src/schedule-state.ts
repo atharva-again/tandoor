@@ -6,12 +6,20 @@ import {
 
 export const TASK_NAME = "tandoor.scheduled-work";
 
-type ActiveSchedule = { status: "active"; input: ScheduledWorkInput; taskId: number };
-type PausedSchedule = { status: "paused"; input: ScheduledWorkInput; nextRunAt: number };
+export type ScheduleHealth = {
+  lastCheckedAt?: number;
+  lastSuccessAt?: number;
+  outcome?: "reported" | "quiet" | "failed";
+  consecutiveFailures?: number;
+  failureAlertSent?: boolean;
+};
+type WatchState = { health?: ScheduleHealth; seenKeys?: string[] };
+type ActiveSchedule = WatchState & { status: "active"; input: ScheduledWorkInput; taskId: number };
+type PausedSchedule = WatchState & { status: "paused"; input: ScheduledWorkInput; nextRunAt: number };
 export type ScheduleEntry = ActiveSchedule | PausedSchedule;
 export type ScheduleBookData = { entries: Record<string, ScheduleEntry> };
 export type ScheduleLink = { scheduleId: string; taskId?: number };
-export type ScheduleCreation = Pick<ScheduledWorkInput, "name" | "firstRunAt" | "schedule"> & { scheduleId: string };
+export type ScheduleCreation = Pick<ScheduledWorkInput, "name" | "firstRunAt" | "schedule" | "deliveryPolicy" | "initialMatch" | "stopAfterMatch"> & { scheduleId: string };
 
 // A book contains only live schedules for one client/user.
 // A task may start an occurrence or send its result only while it owns this record.
@@ -40,8 +48,11 @@ export function scheduleBookKey(owner: ScheduledWorkOwner): string {
   return JSON.stringify([owner.clientId, owner.scope.kind, owner.scope.id]);
 }
 
-export function scheduleCreation(scheduleId: string, { name, firstRunAt, schedule }: ScheduledWorkInput): ScheduleCreation {
-  return { scheduleId, name, firstRunAt, schedule: { ...schedule } };
+export function scheduleCreation(scheduleId: string, { name, firstRunAt, schedule, deliveryPolicy, initialMatch, stopAfterMatch }: ScheduledWorkInput): ScheduleCreation {
+  return {
+    scheduleId, name, firstRunAt, schedule: { ...schedule }, ...(deliveryPolicy ? { deliveryPolicy } : {}),
+    ...(initialMatch ? { initialMatch } : {}), ...(stopAfterMatch ? { stopAfterMatch } : {}),
+  };
 }
 
 export function finishedScheduleKey(owner: ScheduledWorkOwner, by: "id" | "name", query: string): string {

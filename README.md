@@ -105,6 +105,17 @@ the agent asks for a city only when needed and saves the resulting IANA time
 zone for later use. Recurring schedules can also have a duration, after which
 they stop automatically.
 
+New watches default to quiet delivery, while requested reports still arrive
+after each run. A successful check with nothing to report sends no message.
+`/scheduled` shows the last check and whether it succeeded. Quiet watches can
+record a first-check baseline or stop after the first delivered match. They
+remember recently delivered finding keys so the same finding isn't sent again.
+Verified news can still be delivered when part of a check fails. Three
+consecutive incomplete checks trigger one alert until a successful check resets
+the streak, and an incomplete final check is flagged too. Existing schedules keep their current
+delivery setting unless changed with `/scheduled quiet <ID>` or
+`/scheduled every-run <ID>`.
+
 Schedules live in one durable service owned by the gateway, in
 `gateway/schedules.sqlite`, separate from individual workers. The gateway
 keeps an active and paused schedule book per user; finished execution tasks

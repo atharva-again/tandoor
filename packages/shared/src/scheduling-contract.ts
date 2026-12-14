@@ -9,6 +9,7 @@ export function parseScheduleCreated(value: unknown) {
   return {
     scheduleId: value.scheduleId, name: value.name, firstRunAt: value.firstRunAt,
     firstRunDescription: value.firstRunDescription, schedule: value.schedule,
+    deliveryDescription: typeof value.deliveryDescription === "string" ? value.deliveryDescription : undefined,
   };
 }
 
