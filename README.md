@@ -45,6 +45,14 @@ rather than sending the reply again. Text input continues to receive text replie
 Tap **Hear This Message** on a text reply to get a voice note threaded under
 that message. The button is removed once Telegram confirms the voice note was
 sent. For replies split across several messages, each button reads its own part.
+
+When a question has a few useful answers, the agent can add quick-reply
+buttons, such as **10:00 AM** and **11:00 AM** for a daily brief. Tapping sends
+the visible choice as a reply; you can always type a different answer instead.
+Only the latest set of choices remains active, for up to 24 hours.
+Tandoor can also offer a useful next step after answering, such as making a
+packing checklist or setting a reminder for a deadline you mentioned. An offer
+does not start background work: you review and confirm the setup first.
 If transcription fails, the user is asked to
 send the message as text instead. Temporary input audio is removed after
 transcription. STT initializes its model on startup; the TTS service starts on

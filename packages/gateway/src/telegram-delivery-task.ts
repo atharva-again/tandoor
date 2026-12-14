@@ -7,6 +7,8 @@ import {
   type LegacyTelegramDeliveryPart, type TelegramAlbumOperation, type TelegramDelivery, type TelegramDeliveryOperation,
 } from "./telegram-delivery.js";
 import { deliveryRetryDelay, sendTelegram, sendTelegramOnce } from "./telegram-send-policy.js";
+import { telegramIdentityForTarget } from "./telegram-destination.js";
+import { saveReplyChoices } from "./telegram-reply-choices.js";
 
 export type ResponsePresentation = { statusMessageId: number; editMessageId?: number };
 export type ResponseDeliveryAddress = {
@@ -196,6 +198,12 @@ export function createTelegramDeliveryTask(delivery: TelegramDelivery, legacyDel
           const steps = numberSteps(delivery.plan(await loadResponse(), planMode));
           await runtime.commit(async (tx) => {
             (await tx.doc(DeliveryPlan, id)).steps = steps;
+            for (const { operation } of steps) {
+              if (operation.kind === "text" && operation.offer) {
+                await saveReplyChoices(tx, target.conversationKey, telegramIdentityForTarget(target),
+                  operation.offer, operation.text, runtime.now());
+              }
+            }
             return { status: "running", checkpoint: resumeAt(progress, steps, previousIndex) };
           }, context);
           return;

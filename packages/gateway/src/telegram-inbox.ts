@@ -10,6 +10,7 @@ import { queueResponseDelivery, type ResponseDeliveryTask } from "./telegram-del
 import type { ReplyInput, TelegramReplyTask } from "./telegram-replies.js";
 import { downloadTelegramAttachment, TELEGRAM_ATTACHMENT_BYTES, type TelegramAttachmentRef } from "./telegram-base.js";
 import { telegramIdentityForTarget, telegramTarget } from "./telegram-destination.js";
+import { clearReplyChoices, takeReplyChoice } from "./telegram-reply-choices.js";
 import { ScheduleTimeZone } from "./schedule-state.js";
 import type { TelegramUI } from "./telegram-ui.js";
 import { unary, type ConnectWorker } from "./worker-client.js";
@@ -387,14 +388,41 @@ export class TelegramInbox {
 
   /** Accept locally before Telegram acknowledgement. Only admission, not runs, is ordered here. */
   async accept(message: AgentMessage, identity: TelegramMessageIdentity, voiceNote = false): Promise<void> {
+    await this.record(message, identity, voiceNote);
+  }
+
+  async acceptChoice(
+    identity: TelegramMessageIdentity, senderName: string, callbackId: string, token: string, index: number,
+  ): Promise<boolean> {
+    return this.record({
+      channel: "telegram",
+      requestId: `telegram:${identity.chatId}:reply-choice:${callbackId}`,
+      conversationKey: conversationKey(identity),
+      text: "", attachments: [],
+      senderId: String(identity.senderId), senderName, chatId: String(identity.chatId), timestampMs: Date.now(),
+    }, identity, false, { token, index });
+  }
+
+  private async record(
+    message: AgentMessage, identity: TelegramMessageIdentity, voiceNote: boolean,
+    choice?: { token: string; index: number },
+  ): Promise<boolean> {
     const store = this.store;
     const { conversationKey, requestId } = message;
-    await store.harness.commit(async (tx) => {
+    return store.harness.commit(async (tx) => {
       const receipt = await tx.doc(InputReceipt, requestId, null);
-      if (receipt.taskId !== null) return;
+      if (receipt.taskId !== null) return true;
+      let text = message.text;
+      if (choice) {
+        const reply = await takeReplyChoice(tx, conversationKey, identity, choice.token, choice.index, Date.now());
+        if (!reply) return false;
+        text = reply;
+      } else {
+        await clearReplyChoices(tx, conversationKey);
+      }
       const lane = await tx.doc(AdmissionLane, conversationKey, null);
       const stored = {
-        ...message,
+        ...message, text,
         attachments: message.attachments.map(storeAttachment),
       };
       const input: AdmissionInput = {
@@ -410,6 +438,7 @@ export class TelegramInbox {
         }, stored)
         : { kind: "ready", replyMode: "text", message: stored };
       receipt.taskId = lane.tail = id;
+      return true;
     }, BACKGROUND_CONTEXT);
   }
 }

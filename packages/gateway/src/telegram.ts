@@ -25,6 +25,7 @@ import { TelegramLoginCoordinator } from "./telegram-login-coordinator.js";
 import { TelegramMessageHandler } from "./telegram-message-handler.js";
 import { TelegramReceiptWriteFailed } from "./telegram-receipt.js";
 import { createTelegramReplyTask, createTelegramStopTask, registerTelegramGenerationStop } from "./telegram-replies.js";
+import { replyChoiceCallback } from "./telegram-reply-choices.js";
 import { createTelegramAdmissionTask, createTelegramTranscriptionTask, TelegramInbox } from "./telegram-inbox.js";
 import { createScheduledWorkTask } from "./scheduled-work-task.js";
 import { TelegramScheduledWorkAdapter } from "./telegram-scheduled-work-adapter.js";
@@ -148,6 +149,7 @@ export class TelegramGateway {
     await this.ui.bot.init();
     await this.oauthCallback.start();
     this.ui.bot.on("message", (ctx) => this.messages.handleMessageUpdate(ctx));
+    this.ui.bot.callbackQuery(replyChoiceCallback, (ctx) => this.messages.handleReplyChoice(ctx));
     this.ui.bot.on("callback_query:data", (ctx) => this.ui.handleCallback(ctx));
     await disableTelegramTopics(this.ui.bot)
       .catch((error: unknown) => console.warn("Could not disable Telegram topics:", error instanceof Error ? error.message : error));

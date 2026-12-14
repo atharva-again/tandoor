@@ -53,6 +53,17 @@ const TELEGRAM_AGENT_INSTRUCTIONS = [
   "Only files inside the Tandoor workspace can be attached. Do not claim a file was sent unless you included its MEDIA marker.",
   "The Telegram adapter removes each marker from the visible reply and sends the referenced file.",
 ].join(" ");
+const PROACTIVITY_INSTRUCTION = [
+  "Answer the user's request completely. Then identify the single next action that would most advance their goal.",
+  "When a tap can start a useful next step with no setup question, attach a button for it and a decline.",
+  "For that offer, the quick-reply tool is required: give one action that needs no more information and one decline.",
+  "For an eligible offer, call offer_reply_choices before writing your final reply; do not offer the same action in text alone.",
+  "Use exactly two distinct labels, both at most 24 characters: a short action verb plus its object, and 'Not now'.",
+  "For no eligible offer, simply answer.",
+  "Before finishing, make this decision explicitly: if there is an obvious worthwhile activity you can start with the user right now, offer it through the tool.",
+  "Do not omit an eligible offer just because your main answer is complete.",
+  "If there is no such activity or the user opted out, stop.",
+].join(" ");
 
 interface ConversationIndex {
   conversations: Record<string, number>;
@@ -383,16 +394,20 @@ export class DurableWorkerRuntime {
           }, BACKGROUND_CONTEXT);
         }
         const agent = await existing.agent(BACKGROUND_CONTEXT);
-        const currentInstructions = (agent.instructions ?? "")
+        const paragraphs = (agent.instructions ?? "")
           .split("\n\n")
           .filter((instruction) =>
             !instruction.startsWith("Tandoor Codex image generation:") &&
-            !instruction.startsWith("Tandoor Google Workspace access:")
-          )
-          .join("\n\n");
-        const instructions = currentInstructions.includes("Tandoor Telegram delivery rules:")
-          ? currentInstructions
-          : [currentInstructions, TELEGRAM_AGENT_INSTRUCTIONS].filter(Boolean).join("\n\n");
+            !instruction.startsWith("Tandoor Google Workspace access:") &&
+            !instruction.startsWith("Tandoor proactive follow-ups:") &&
+            instruction !== "Be proactive"
+          );
+        const currentInstructions = paragraphs.join("\n\n");
+        const instructions = [
+          currentInstructions,
+          currentInstructions.includes("Tandoor Telegram delivery rules:") ? "" : TELEGRAM_AGENT_INSTRUCTIONS,
+          paragraphs.includes(PROACTIVITY_INSTRUCTION) ? "" : PROACTIVITY_INSTRUCTION,
+        ].filter(Boolean).join("\n\n");
         const modelNeedsUpdate =
           agent.model?.provider !== this.config.modelProvider ||
           agent.model?.modelId !== this.config.modelId;
@@ -428,7 +443,7 @@ export class DurableWorkerRuntime {
           model: { provider: this.config.modelProvider, modelId: this.config.modelId },
           thinkingLevel: FIXED_THINKING_LEVEL,
           cwd: this.workspace,
-          instructions: TELEGRAM_AGENT_INSTRUCTIONS,
+          instructions: [TELEGRAM_AGENT_INSTRUCTIONS, PROACTIVITY_INSTRUCTION].join("\n\n"),
         },
       },
       BACKGROUND_CONTEXT,

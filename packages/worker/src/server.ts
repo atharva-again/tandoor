@@ -258,7 +258,7 @@ export async function startWorkerServer(config: WorkerConfig): Promise<{
         .watch(call.request, (text) => emit({ requestId, textUpdate: { text } }), controller.signal)
         .then((result) => {
           for (const attachment of result.attachments) emit({ requestId, attachment });
-          emit({ requestId, completed: { text: result.text } });
+          emit({ requestId, completed: { text: result.text, ...(result.choices ? { choices: result.choices } : {}) } });
         })
         .catch((error: unknown) => {
           if (!call.destroyed) {

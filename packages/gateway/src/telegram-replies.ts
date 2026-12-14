@@ -111,7 +111,8 @@ export function createTelegramReplyTask(
           }),
         };
         let spokenText = "";
-        if (voiceReplyTask && input.voiceResponse) {
+        // Questions with reply choices need a text message; normal audio playback stays available.
+        if (voiceReplyTask && input.voiceResponse && !response.choices) {
           try { spokenText = speechText(response.text); }
           catch (error) { runtime.report(error); }
         }

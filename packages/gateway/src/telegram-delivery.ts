@@ -1,12 +1,14 @@
 import { InputFile } from "grammy";
+import { randomBytes } from "node:crypto";
 import type { AbortSignal as TelegramSignal } from "abort-controller";
 import { RESPONSE_LIMITS, type AgentResponse, type ResponseAttachment } from "../../shared/src/agent-response.js";
 import { splitTelegramText } from "./telegram-message-formatting.js";
-import { safeTelegramFilename, type HearMessageOptions } from "./telegram-base.js";
+import { safeTelegramFilename, type HearMessageOptions, type InlineKeyboardMarkup } from "./telegram-base.js";
 import type { ResponseDeliveryAddress } from "./telegram-delivery-task.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
 import type { ScheduledWorkTarget } from "../../shared/src/schedule-model.js";
 import type { TelegramUI } from "./telegram-ui.js";
+import { replyChoiceMarkup, type ReplyChoiceOffer } from "./telegram-reply-choices.js";
 import {
   formatRejected, mediaRejected, messageNotEditable, messageNotModified, telegramBadRequest, withTelegramDeadline,
 } from "./telegram-send-policy.js";
@@ -21,6 +23,7 @@ type MediaGroup =
   | { group: "visual"; files: MediaRun<"photo" | "video"> }
   | { group: "document"; files: MediaRun<"document"> };
 type TextPart = { kind: "text"; text: string };
+type TextOperation = TextPart & { replay: "retry"; offer?: ReplyChoiceOffer };
 type AlbumPart = { kind: "album" } & MediaGroup;
 type FileOperation = { kind: "file"; file: MediaItem<SingleMediaType>; replay: "retry" | "once" };
 export type LegacyTelegramDeliveryPart =
@@ -29,7 +32,7 @@ export type LegacyTelegramDeliveryPart =
   | AlbumPart;
 export type TelegramAlbumOperation = AlbumPart & { replay: "once" };
 export type TelegramDeliveryOperation =
-  | (TextPart & { replay: "retry" })
+  | TextOperation
   | FileOperation
   | TelegramAlbumOperation;
 
@@ -73,12 +76,15 @@ export class TelegramDelivery {
     return this.ui.isAllowed(telegramIdentityForTarget(target));
   }
 
-  plan({ text, attachments }: AgentResponse, mode: "legacy" | "grouped"): TelegramDeliveryOperation[] {
+  plan({ text, attachments, choices }: AgentResponse, mode: "legacy" | "grouped"): TelegramDeliveryOperation[] {
     // Legacy checkpoints count these exact text chunks followed by individual files.
     const grouped = mode === "grouped";
-    const parts: TelegramDeliveryOperation[] = text.trim()
+    const textParts: TextOperation[] = text.trim()
       ? splitTelegramText(text).map((text) => ({ kind: "text", text, replay: "retry" }))
       : [];
+    const lastText = textParts.at(-1);
+    if (choices && lastText) lastText.offer = { token: randomBytes(12).toString("hex"), choices };
+    const parts: TelegramDeliveryOperation[] = textParts;
     // Group only consecutive compatible files, preserving the worker's attachment order.
     let open: { media: MediaGroup; bytes: number } | undefined;
     const flush = () => {
@@ -126,7 +132,8 @@ export class TelegramDelivery {
     const { chatId } = telegramIdentityForTarget(input.target);
     const { api } = this.ui.bot;
     if (part.kind === "text") {
-      return (signal) => this.sendAnswer(chatId, input, part.text, editPreview, signal);
+      const options = part.offer ? { reply_markup: replyChoiceMarkup(part.offer, this.playback?.reply_markup) } : this.playback;
+      return (signal) => this.sendAnswer(chatId, input, part.text, editPreview, options, signal);
     }
 
     if (part.kind === "album") {
@@ -155,7 +162,7 @@ export class TelegramDelivery {
 
   private async sendAnswer(
     chatId: number, { replyToMessageId, presentation }: ResponseDeliveryAddress,
-    text: string, editPreview: boolean, signal: TelegramSignal,
+    text: string, editPreview: boolean, markup: { reply_markup: InlineKeyboardMarkup } | undefined, signal: TelegramSignal,
   ): Promise<void> {
     const { api } = this.ui.bot;
     // An audio failure notice should not invite another audio request.
@@ -164,9 +171,9 @@ export class TelegramDelivery {
       return;
     }
     const messageId = editPreview ? presentation?.editMessageId : undefined;
-    if (messageId === undefined) return this.sendText(chatId, text, signal);
+    if (messageId === undefined) return this.sendText(chatId, text, markup, signal);
 
-    const options = this.playback ?? { reply_markup: { inline_keyboard: [] } };
+    const options = markup ?? { reply_markup: { inline_keyboard: [] } };
     for (const body of [{ markdown: text }, text]) {
       try {
         await api.editMessageText(chatId, messageId, body, options, signal);
@@ -174,8 +181,8 @@ export class TelegramDelivery {
       } catch (error) {
         if (telegramBadRequest(error, messageNotModified)) return;
         if (telegramBadRequest(error, messageNotEditable)) {
-          if (typeof body === "string") await api.sendMessage(chatId, text, this.playback, signal);
-          else await this.sendText(chatId, text, signal);
+          if (typeof body === "string") await api.sendMessage(chatId, text, markup, signal);
+          else await this.sendText(chatId, text, markup, signal);
           return;
         }
         if (typeof body === "string" || !telegramBadRequest(error, formatRejected)) throw error;
@@ -183,12 +190,14 @@ export class TelegramDelivery {
     }
   }
 
-  private async sendText(chatId: number, text: string, signal: TelegramSignal): Promise<void> {
+  private async sendText(
+    chatId: number, text: string, options: { reply_markup: InlineKeyboardMarkup } | undefined, signal: TelegramSignal,
+  ): Promise<void> {
     const { api } = this.ui.bot;
-    try { await api.sendRichMessage(chatId, { markdown: text }, this.playback, signal); }
+    try { await api.sendRichMessage(chatId, { markdown: text }, options, signal); }
     catch (error) {
       if (!telegramBadRequest(error, formatRejected)) throw error;
-      await api.sendMessage(chatId, text, this.playback, signal);
+      await api.sendMessage(chatId, text, options, signal);
     }
   }
 

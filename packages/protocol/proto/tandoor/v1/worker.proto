@@ -241,6 +241,7 @@ message TextUpdate {
 
 message Completed {
   string text = 1;
+  repeated string choices = 2;
 }
 
 message Failed {
