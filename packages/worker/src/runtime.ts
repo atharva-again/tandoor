@@ -53,6 +53,7 @@ const TELEGRAM_AGENT_INSTRUCTIONS = [
   "Only files inside the Tandoor workspace can be attached. Do not claim a file was sent unless you included its MEDIA marker.",
   "The Telegram adapter removes each marker from the visible reply and sends the referenced file.",
 ].join(" ");
+const WRITING_INSTRUCTION = "Do not use em dashes";
 const PROACTIVITY_INSTRUCTION = [
   "Answer the user's request completely. Then identify the single next action that would most advance their goal.",
   "When a tap can start a useful next step with no setup question, attach a button for it and a decline.",
@@ -406,6 +407,7 @@ export class DurableWorkerRuntime {
         const instructions = [
           currentInstructions,
           currentInstructions.includes("Tandoor Telegram delivery rules:") ? "" : TELEGRAM_AGENT_INSTRUCTIONS,
+          paragraphs.includes(WRITING_INSTRUCTION) ? "" : WRITING_INSTRUCTION,
           paragraphs.includes(PROACTIVITY_INSTRUCTION) ? "" : PROACTIVITY_INSTRUCTION,
         ].filter(Boolean).join("\n\n");
         const modelNeedsUpdate =
@@ -443,7 +445,7 @@ export class DurableWorkerRuntime {
           model: { provider: this.config.modelProvider, modelId: this.config.modelId },
           thinkingLevel: FIXED_THINKING_LEVEL,
           cwd: this.workspace,
-          instructions: [TELEGRAM_AGENT_INSTRUCTIONS, PROACTIVITY_INSTRUCTION].join("\n\n"),
+          instructions: [TELEGRAM_AGENT_INSTRUCTIONS, WRITING_INSTRUCTION, PROACTIVITY_INSTRUCTION].join("\n\n"),
         },
       },
       BACKGROUND_CONTEXT,
