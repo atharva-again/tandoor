@@ -2,6 +2,7 @@ import type { IntegrationRequest } from "../../shared/src/grpc.js";
 import type { WorkerScope } from "../../shared/src/scope.js";
 import { GITHUB_MCP_TOKEN_OPERATION, GITHUB_MCP_TOKEN_SERVICE } from "../../shared/src/github-mcp.js";
 import { INTEGRATION_CONNECT_OPERATION, INTEGRATION_CONNECT_SERVICE } from "../../shared/src/integration-connect.js";
+import { isScheduleOperation } from "../../shared/src/scheduling-contract.js";
 
 export function validateIntegrationRequest(
   sourceScope: WorkerScope,
@@ -34,8 +35,7 @@ export function validateIntegrationRequest(
     const contextWebRequest =
       request.integrationId === "context_web" && ["find", "fetch"].includes(request.operation);
     const schedulingRequest =
-      request.integrationId === "tandoor_scheduling" &&
-      ["create", "list", "cancel", "pause", "resume", "set_timezone"].includes(request.operation);
+      request.integrationId === "tandoor_scheduling" && isScheduleOperation(request.operation);
     const connectRequest = request.integrationId === INTEGRATION_CONNECT_SERVICE &&
       request.operation === INTEGRATION_CONNECT_OPERATION;
     if (!contextWebRequest && !schedulingRequest && !gitHubToken && !connectRequest) {

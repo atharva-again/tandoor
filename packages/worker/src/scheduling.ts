@@ -1,7 +1,7 @@
 import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { telegramContextForRun } from "./actor-context.js";
 import type { GatewayIntegrationClient } from "./integration-client.js";
-import { parseScheduleCreated, parseScheduleText, parseScheduleTimeZone } from "../../shared/src/scheduling-contract.js";
+import { parseScheduleCreated, parseScheduleText, parseScheduleTimeZone, type ScheduleOperation } from "../../shared/src/scheduling-contract.js";
 import { MAX_SCHEDULE_PROMPT_LENGTH, type ScheduleArgs, type ScheduleDeliveryPolicy } from "../../shared/src/schedule-model.js";
 import {
   defineExtension,
@@ -99,7 +99,7 @@ type TimeZoneArgs = { timeZone: string; city?: string };
 
 export function createSchedulingExtension(options: SchedulingOptions) {
   async function call<T>(
-    operation: string,
+    operation: ScheduleOperation,
     payload: Record<string, unknown>,
     api: ToolExecutionApi,
     context: Context,
