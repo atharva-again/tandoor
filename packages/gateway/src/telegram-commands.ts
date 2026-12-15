@@ -77,7 +77,13 @@ export class TelegramCommands {
       return unary(client, "controlConversation", { conversationKey: key, action, instructions: args });
     };
     const loginMcp = (service: McpSignInService) => {
-      runMcpTask(`Starting ${MCP_SIGN_IN_NAMES[service]} sign-in…`, (announce) => mcpAuth.begin(identity, service, announce));
+      const label = MCP_SIGN_IN_NAMES[service];
+      runMcpTask(`Starting ${label} sign-in…`, async (announce) => {
+        await announce();
+        if (await mcpAuth.begin(identity, service, "explicit") === "connected") {
+          await ui.bot.api.sendMessage(identity.chatId, `${label} is already connected.`);
+        }
+      });
     };
     const logoutMcp = (service: McpSignInService) => {
       const label = MCP_SIGN_IN_NAMES[service];

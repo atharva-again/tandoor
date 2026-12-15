@@ -46,6 +46,8 @@ import { createResponseSnapshotExtension } from "./response-snapshot.js";
 import { TimeContext } from "./time-context.js";
 import { McpRuntime } from "./mcp.js";
 import { MetakipAgentGuidance } from "./metakip-guidance.js";
+import { createConnectTool } from "./connect-tool.js";
+import type { McpLoginIntent } from "../../shared/src/integration-connect.js";
 
 const TELEGRAM_AGENT_INSTRUCTIONS = [
   "Tandoor Telegram delivery rules:",
@@ -146,6 +148,7 @@ export class DurableWorkerRuntime {
       registry.install(createCodemodeExtension({ sandbox: codemodeSandbox }));
       registry.install(GogAgentGuidance);
       registry.install(MetakipAgentGuidance);
+      registry.install(createConnectTool(integrationClient));
       registry.install(defineExtension({ name: "tandoor-messages", tasks: [AdvanceInboxAfterStop] }));
       registry.install(createResponseSnapshotExtension(workspaceRoot));
       registry.install(TimeContext);
@@ -244,8 +247,8 @@ export class DurableWorkerRuntime {
     }
   }
 
-  startMcpLogin(serverName: string) {
-    return this.mcpRuntime.startLogin(serverName);
+  startMcpLogin(serverName: string, intent: McpLoginIntent) {
+    return this.mcpRuntime.startLogin(serverName, intent);
   }
 
   async completeMcpLogin(serverName: string, state: string, code: string, iss?: string): Promise<void> {
