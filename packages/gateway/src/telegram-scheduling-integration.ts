@@ -8,6 +8,7 @@ import {
   type ScheduledWorkOwner,
   type ScheduledWorkTarget,
 } from "../../shared/src/schedule-model.js";
+import { isScheduleOperation } from "../../shared/src/scheduling-contract.js";
 import {
   conversationKey,
   type TelegramMessageIdentity,
@@ -200,15 +201,17 @@ export class TelegramSchedulingIntegration {
   async execute(
     sourceScope: WorkerScope,
     request: IntegrationRequest,
-  ): Promise<unknown> {
+  ): Promise<Record<string, unknown>> {
     const service = this.options.service;
     if (request.integrationId !== "tandoor_scheduling") {
       throw new Error("Unsupported scheduling integration.");
     }
     const payload = recordFromJson(request.payloadJson);
     const target = targetForRequest(sourceScope, request, payload);
+    const { operation } = request;
+    if (!isScheduleOperation(operation)) throw new Error(`Unsupported scheduling operation: ${operation}`);
 
-    switch (request.operation) {
+    switch (operation) {
       case "create": {
         if (!isScheduleArgs(payload.args) || typeof payload.callId !== "string") {
           throw new Error("The schedule details are invalid.");
@@ -250,7 +253,7 @@ export class TelegramSchedulingIntegration {
         }
         return {
           text: describeAction(
-            await service.manageSchedule(request.operation, target, payload.schedule.trim()),
+            await service.manageSchedule(operation, target, payload.schedule.trim()),
           ),
         };
       case "set_timezone": {
@@ -260,8 +263,6 @@ export class TelegramSchedulingIntegration {
         const saved = await service.setTimeZone(target, timeZone, city || timeZone);
         return { timeZone: saved.timeZone, ...(city ? { city: saved.label } : {}) };
       }
-      default:
-        throw new Error(`Unsupported scheduling operation: ${request.operation}`);
     }
   }
 

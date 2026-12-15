@@ -1,5 +1,12 @@
 import { isRecord } from "./schedule-model.js";
 
+const scheduleOperations = ["create", "list", "cancel", "pause", "resume", "set_timezone", "set_delivery"] as const;
+export type ScheduleOperation = (typeof scheduleOperations)[number];
+
+export function isScheduleOperation(value: string): value is ScheduleOperation {
+  return scheduleOperations.some((operation) => operation === value);
+}
+
 export function parseScheduleCreated(value: unknown) {
   if (
     !isRecord(value) || typeof value.scheduleId !== "string" || typeof value.name !== "string" ||
