@@ -8,6 +8,7 @@ import { defineExtension } from "@earendil-works/pi-durable";
 import type { TandoorConfig } from "../../shared/src/config.js";
 import { GITHUB_MCP_TOKEN_SERVICE } from "../../shared/src/github-mcp.js";
 import type { WorkerClient } from "../../shared/src/grpc.js";
+import { INTEGRATION_CONNECT_SERVICE } from "../../shared/src/integration-connect.js";
 import type { WorkerScope } from "../../shared/src/scope.js";
 import { ContextWebService } from "./context-web.js";
 import { GatewayWorkStore } from "./gateway-work-store.js";
@@ -76,6 +77,7 @@ export class TelegramGateway {
     };
     const logins = new TelegramLoginCoordinator();
     const mcpAuth = new TelegramMcpAuth(ui, config, connectWorker, github);
+    services.set(INTEGRATION_CONNECT_SERVICE, (scope, request, signal) => mcpAuth.connectForWorker(scope, request, signal));
     const google = new TelegramGoogleAuth(ui, config, connectWorker, logins);
     const oauthCallback = new OAuthCallbackServer({
       config,

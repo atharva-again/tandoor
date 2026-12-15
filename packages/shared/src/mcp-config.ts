@@ -11,11 +11,12 @@ export const MCP_SIGN_IN_NAMES = { metakip: "Metakip", github: "GitHub", cloudfl
 export type McpSignInService = keyof typeof MCP_SIGN_IN_NAMES;
 
 const CLOUDFLARE_MCP_URL = "https://mcp.cloudflare.com/mcp";
+export const METAKIP_MCP_URL = "https://mcp.metakip.com/mcp";
 
 const BUILT_IN_MCP_SERVERS = {
   metakip: {
     type: "http",
-    url: "https://mcp.metakip.com/mcp",
+    url: METAKIP_MCP_URL,
     oauth: { scope: "offline_access pages:read pages:comment pages:write" },
   },
   cloudflare: {

@@ -148,15 +148,29 @@ message GoogleAccountDisconnectRequest {
 }
 
 message McpLoginStartRequest {
+  enum Intent {
+    unspecified = 0;
+    explicit = 1;
+    if_required = 2;
+  }
   string server_name = 1;
+  Intent intent = 2;
 }
 
 message McpLoginStartResponse {
+  enum Status {
+    unspecified = 0;
+    authorized = 1;
+    no_offer = 2;
+    redirect = 3;
+  }
   bool accepted = 1;
   string error = 2;
   string authorization_url = 3;
   string state = 4;
-  bool already_authorized = 5;
+  reserved 5;
+  reserved "already_authorized";
+  Status status = 6;
 }
 
 message McpLoginCompleteRequest {

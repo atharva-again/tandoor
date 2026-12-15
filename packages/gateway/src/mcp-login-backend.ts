@@ -1,10 +1,11 @@
 import type { McpLoginStart } from "../../shared/src/mcp-oauth-login.js";
 import type { WorkerClient } from "../../shared/src/grpc.js";
 import type { McpSignInService } from "../../shared/src/mcp-config.js";
+import type { McpLoginIntent } from "../../shared/src/integration-connect.js";
 import { unary } from "./worker-client.js";
 
 export interface McpLoginBackend {
-  start(): Promise<McpLoginStart>;
+  start(intent: McpLoginIntent): Promise<McpLoginStart>;
   complete(request: {
     state: string;
     code: string;
@@ -22,13 +23,14 @@ export function workerMcpLoginBackend(
   serverName: Exclude<McpSignInService, "github">,
 ): McpLoginBackend {
   return {
-    async start() {
-      const result = await unary(worker, "startMcpLogin", { serverName });
-      if (!result.accepted) throw new Error(result.error || "Could not start MCP sign-in.");
-      if (result.alreadyAuthorized) return { alreadyAuthorized: true };
-      const { state, authorizationUrl } = result;
-      if (!state || !authorizationUrl) throw new Error("The MCP server returned an incomplete sign-in response.");
-      return { alreadyAuthorized: false, state, authorizationUrl };
+    async start(intent) {
+      const { accepted, error, status, state, authorizationUrl } = await unary(worker, "startMcpLogin", { serverName, intent });
+      if (!accepted) throw new Error(error || "Could not start MCP sign-in.");
+      if (status === "authorized" || status === "no_offer") return { kind: status };
+      if (status !== "redirect" || !state || !authorizationUrl) {
+        throw new Error("The MCP server returned an incomplete sign-in response.");
+      }
+      return { kind: status, state, authorizationUrl };
     },
     async complete(request) {
       const result = await unary(worker, "completeMcpLogin", { ...request, serverName });

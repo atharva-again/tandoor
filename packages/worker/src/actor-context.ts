@@ -11,39 +11,6 @@ export interface TelegramRunContext {
   timestampMs: number;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function telegramRunContext(entry: unknown): TelegramRunContext | undefined {
-  if (!isRecord(entry) || entry.kind !== "tandoor.telegram.input" || !isRecord(entry.data)) return undefined;
-  const data = entry.data;
-  if (
-    typeof data.senderId !== "string" ||
-    !/^\d{1,20}$/.test(data.senderId) ||
-    typeof data.chatId !== "string" ||
-    !/^-?\d{1,20}$/.test(data.chatId) ||
-    typeof data.senderName !== "string" ||
-    typeof data.channel !== "string" ||
-    typeof data.timestampMs !== "number" ||
-    !Number.isFinite(data.timestampMs)
-  ) {
-    return undefined;
-  }
-  return {
-    conversationKey: conversationKey({
-      chatId: Number(data.chatId),
-      senderId: Number(data.senderId),
-      chatType: "private",
-    }),
-    actorId: data.senderId,
-    senderName: data.senderName,
-    chatId: data.chatId,
-    channel: data.channel,
-    timestampMs: data.timestampMs,
-  };
-}
-
 /** Resolve the Telegram actor and destination from this run's placed inputs. */
 export async function telegramEntriesForRun(api: ToolExecutionApi, context: Context) {
   const live = await api.snapshot(LiveDoc, api.conversationId, context);
@@ -72,23 +39,43 @@ export async function telegramEntriesForRun(api: ToolExecutionApi, context: Cont
   }, context);
 }
 
-export async function telegramContextForRun(api: ToolExecutionApi, context: Context): Promise<TelegramRunContext> {
-  const entries = await telegramEntriesForRun(api, context);
-
+export async function telegramContextForRun(
+  api: ToolExecutionApi, context: Context, { interactiveOnly = false }: { interactiveOnly?: boolean } = {},
+): Promise<TelegramRunContext> {
   const telegramInputs: TelegramRunContext[] = [];
-  for (const entry of entries) {
-    const input = telegramRunContext(entry);
-    if (input) telegramInputs.push(input);
+  for (const { kind, data } of await telegramEntriesForRun(api, context)) {
+    if (kind !== "tandoor.telegram.input" || typeof data !== "object" || data === null || Array.isArray(data)) continue;
+    const { senderId, chatId, senderName, channel, timestampMs, requestId } = data;
+    if (
+      typeof senderId !== "string" ||
+      !/^\d{1,20}$/.test(senderId) ||
+      typeof chatId !== "string" ||
+      !/^-?\d{1,20}$/.test(chatId) ||
+      typeof senderName !== "string" ||
+      typeof channel !== "string" ||
+      typeof timestampMs !== "number" ||
+      !Number.isFinite(timestampMs)
+    ) continue;
+    if (interactiveOnly && (typeof requestId !== "string" || !requestId.startsWith("telegram:"))) {
+      throw new Error("This action requires a live Telegram request, not a scheduled run.");
+    }
+    telegramInputs.push({
+      conversationKey: conversationKey({ chatId: Number(chatId), senderId: Number(senderId), chatType: "private" }),
+      actorId: senderId,
+      senderName,
+      chatId,
+      channel,
+      timestampMs,
+    });
   }
 
-  if (telegramInputs.length === 0) {
+  const [first] = telegramInputs;
+  if (!first) {
     throw new Error("This run is not tied to a Telegram sender. Account-bound integrations are unavailable.");
   }
-  const senders = new Set(telegramInputs.map((input) => input.actorId));
-  if (senders.size > 1) {
+  if (telegramInputs.some((input) => input.actorId !== first.actorId)) {
     throw new Error("This run includes messages from multiple people. Ask again in a fresh message before using a personal account.");
   }
-  const first = telegramInputs[0]!;
   if (
     telegramInputs.some(
       (input) => input.chatId !== first.chatId || input.channel !== first.channel,

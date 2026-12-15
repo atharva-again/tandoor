@@ -3,7 +3,6 @@ import {
   createMcpAuthProvider,
   McpOAuthAuthorizationRequiredError,
   parseWwwAuthenticate,
-  type OAuthChallenge,
 } from "@earendil-works/pi-mcp/oauth";
 import type { TandoorConfig } from "../../shared/src/config.js";
 import type { GitHubTokenRequest } from "../../shared/src/github-mcp.js";
@@ -12,8 +11,10 @@ import { hostedGitHubServer, parseMcpServerConfigs } from "../../shared/src/mcp-
 import {
   cancelMcpOAuthLogin,
   completeMcpOAuthLogin,
+  latestMcpLoginChallenge,
   logoutMcpOAuth,
   startMcpOAuthLogin,
+  type McpLoginChallenge,
   type McpOAuthClient,
 } from "../../shared/src/mcp-oauth-login.js";
 import { FileMcpOAuthStore, mcpOAuthStorePath } from "../../shared/src/mcp-oauth-store.js";
@@ -36,7 +37,7 @@ export class GitHubMcpAuth {
     clientSecret: string;
     scope?: string;
   } | undefined;
-  private readonly scopeChallenges = new Map<string, OAuthChallenge>();
+  private readonly loginChallenges = new Map<string, McpLoginChallenge>();
   private readonly initializedWorkers = new WeakMap<WorkerClient, Promise<void>>();
 
   constructor(private readonly config: Pick<TandoorConfig, "allowedUserIds" | "dataDir" | "mcpOAuthRedirectUri" | "mcpServersJson">) {
@@ -73,14 +74,13 @@ export class GitHubMcpAuth {
 
   loginBackend(scope: WorkerScope, worker: WorkerClient): McpLoginBackend {
     const client = this.client(scope);
-    const challenges = this.scopeChallenges;
+    const challenges = this.loginChallenges;
     const reload = () => reloadGitHubMcp(worker).catch(() => console.warn("Could not reload GitHub tools after an OAuth change."));
     return {
-      async start() {
-        const result = await startMcpOAuthLogin(client, challenges.get(scope.id))
+      async start(intent) {
+        const result = await startMcpOAuthLogin(client, intent, { offerWithoutGrant: true, request: challenges.get(scope.id) })
           .catch(() => { throw new Error("Could not start GitHub sign-in. Check the OAuth app configuration and try again."); });
-        challenges.delete(scope.id);
-        if (result.alreadyAuthorized) await reload();
+        if (result.kind === "authorized") await reload();
         return result;
       },
       async complete({ state, code, issuer, oauthError, oauthErrorDescription }) {
@@ -92,6 +92,7 @@ export class GitHubMcpAuth {
           await cancelMcpOAuthLogin(client.store, state).catch(() => undefined);
           throw error;
         }
+        challenges.delete(scope.id);
         await reload();
       },
       cancel: (state) => cancelMcpOAuthLogin(client.store, state),
@@ -111,11 +112,15 @@ export class GitHubMcpAuth {
 
     const client = this.client(scope);
     const provider = createMcpAuthProvider({ ...client, settings: () => client.settings, onChallenge: () => {} });
+    const rejectedToken = request?.rejectedToken ?? undefined;
     try {
       if (request) {
         const { error, scope: requestedScope } = parseWwwAuthenticate(request.challenge);
         if (error === "insufficient_scope") {
-          this.scopeChallenges.set(scope.id, { error, ...(requestedScope ? { scope: requestedScope } : {}) });
+          this.loginChallenges.set(scope.id, {
+            rejectedToken,
+            challenge: { error, ...(requestedScope ? { scope: requestedScope } : {}) },
+          });
           return "null";
         }
         // Never use a worker-supplied URL or discovery document for a gateway-owned secret.
@@ -123,12 +128,18 @@ export class GitHubMcpAuth {
           serverUrl: new URL(client.serverUrl),
           fetch: globalThis.fetch,
           response: new Response(null, { status: 401 }),
-          ...(request.rejectedToken === null ? {} : { token: request.rejectedToken }),
+          ...(rejectedToken === undefined ? {} : { token: rejectedToken }),
         });
       }
       return JSON.stringify(await provider.token() ?? null);
     } catch (error) {
-      if (error instanceof McpOAuthAuthorizationRequiredError) return "null";
+      if (error instanceof McpOAuthAuthorizationRequiredError) {
+        this.loginChallenges.set(scope.id, latestMcpLoginChallenge(this.loginChallenges.get(scope.id), {
+          rejectedToken,
+          challenge: {},
+        }));
+        return "null";
+      }
       throw new Error("Could not load the GitHub access token.");
     }
   }

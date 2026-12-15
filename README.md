@@ -226,8 +226,15 @@ Optional:
 - `TANDOOR_MCP_SERVERS_JSON` (optional additional MCP server configuration; Metakip and Cloudflare are built in)
 - `TANDOOR_MCP_OAUTH_REDIRECT_URI` (optional public HTTPS callback; defaults to the Google callback host with the MCP callback path)
 
-Metakip is built in at `https://mcp.metakip.com/mcp`; connect your account in a
-private chat with `/login_metakip`. Tandoor requests `offline_access` so each
+Ask Tandoor to connect Metakip, GitHub, or Cloudflare in a private chat, or let
+it check whether sign-in is needed when a request needs account access. A
+missing tool alone won't trigger a sign-in button. Each new button replaces
+the previous one for that integration. Approve access, then repeat the request.
+If you want a deliverable directly in Telegram, ask for it in chat; no Metakip
+sign-in is needed for that format.
+
+Metakip is built in at `https://mcp.metakip.com/mcp`. You can also connect
+directly with `/login_metakip`. Tandoor requests `offline_access` so each
 user's Metakip access token can be refreshed without repeating sign-in. Tokens
 are stored in that user's worker volume. Use
 `/cancel_login_metakip` to cancel an in-progress sign-in and `/logout_metakip`

@@ -16,8 +16,8 @@ import {
 import {
   createMcpAuthProvider,
   McpOAuthAuthorizationRequiredError,
+  parseWwwAuthenticate,
   type McpOAuthSettings,
-  type OAuthChallenge,
 } from "@earendil-works/pi-mcp/oauth";
 import { defineExtension, defineTool, type Extension } from "@earendil-works/pi-durable";
 import type { Tool } from "@earendil-works/pi-mcp";
@@ -25,12 +25,15 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { hostedGitHubServer, parseMcpServerConfigs, type HttpMcpServerConfig, type ValidMcpServerConfig } from "../../shared/src/mcp-config.js";
+import { hostedGitHubServer, METAKIP_MCP_URL, parseMcpServerConfigs, type HttpMcpServerConfig, type ValidMcpServerConfig } from "../../shared/src/mcp-config.js";
+import type { McpLoginIntent } from "../../shared/src/integration-connect.js";
 import {
   cancelMcpOAuthLogin,
   completeMcpOAuthLogin,
+  latestMcpLoginChallenge,
   logoutMcpOAuth,
   startMcpOAuthLogin,
+  type McpLoginChallenge,
   type McpLoginStart,
   type McpOAuthClient,
 } from "../../shared/src/mcp-oauth-login.js";
@@ -60,7 +63,7 @@ interface McpExtensionOptions {
   workspaceRoot: string;
   oauthRedirectUri: string;
   github?: { server: HttpMcpServerConfig; authProvider: AuthProvider };
-  onChallenge?: (serverName: string, challenge: OAuthChallenge) => void;
+  recordLoginChallenge: (serverName: string, challenge: McpLoginChallenge) => void;
   onConnectionClosed?: (serverName: string, client: McpClient) => void;
 }
 
@@ -99,7 +102,7 @@ function isMcpServerClosed(lifecycle: McpServerLifecycle): boolean {
  */
 export class McpRuntime {
   private readonly servers = new Map<string, McpServerLifecycle>();
-  private readonly challenges = new Map<string, { challenge: OAuthChallenge; loginState?: string }>();
+  private readonly challenges = new Map<string, McpLoginChallenge & { loginState?: string }>();
   private readonly options: McpExtensionOptions;
 
   private constructor(
@@ -115,11 +118,8 @@ export class McpRuntime {
       workspaceRoot,
       ...(githubServer ? { github: { server: githubServer, authProvider: githubAuth } } : {}),
       oauthRedirectUri: config.mcpOAuthRedirectUri,
-      onChallenge: (name, challenge) => {
-        // A generic 401 must not erase a pending request for additional permissions.
-        if (challenge.error === "insufficient_scope" || this.challenges.get(name)?.challenge.error !== "insufficient_scope") {
-          this.challenges.set(name, { challenge });
-        }
+      recordLoginChallenge: (name, request) => {
+        this.challenges.set(name, latestMcpLoginChallenge(this.challenges.get(name), request));
       },
       onConnectionClosed: (name, client) => this.scheduleReconnect(name, client),
     };
@@ -163,14 +163,19 @@ export class McpRuntime {
     }
   }
 
-  async startLogin(serverName: string): Promise<McpLoginStart> {
+  async startLogin(serverName: string, intent: McpLoginIntent): Promise<McpLoginStart> {
     return this.withServerTransition(serverName, async (generation) => {
+      const client = this.workerOAuthClient(serverName);
       const request = this.challenges.get(serverName);
-      const result = await startMcpOAuthLogin(this.workerOAuthClient(serverName), request?.challenge);
-      if (result.alreadyAuthorized) {
+      const result = await startMcpOAuthLogin(client, intent, {
+        // A custom Metakip endpoint may accept requests without a grant.
+        offerWithoutGrant: serverName === "cloudflare" || client.serverUrl === METAKIP_MCP_URL,
+        request,
+      });
+      if (result.kind === "authorized") {
         if (request) delete request.loginState;
         await this.replaceServer(serverName, generation);
-      } else if (request) {
+      } else if (result.kind === "redirect" && request) {
         // Bind consent to the challenge it used, even if a newer challenge arrived during the await.
         request.loginState = result.state;
       }
@@ -507,12 +512,26 @@ function createTransport(
   const authProvider = createMcpAuthProvider({
     ...oauth,
     settings: () => oauth.settings,
-    onChallenge: (challenge) => options.onChallenge?.(name, challenge),
+    onChallenge: () => {},
   });
-  return new StreamableHttpTransport({
-    url: config.url,
-    authProvider,
-  });
+  const refresh = authProvider.onUnauthorized?.bind(authProvider);
+  if (refresh) {
+    authProvider.onUnauthorized = async (context) => {
+      try {
+        await refresh(context);
+      } catch (error) {
+        // The transport must try to recover before its challenge can justify sign-in.
+        if (error instanceof McpOAuthAuthorizationRequiredError) {
+          options.recordLoginChallenge(name, {
+            rejectedToken: context.token,
+            challenge: parseWwwAuthenticate(context.response.headers.get("www-authenticate")),
+          });
+        }
+        throw error;
+      }
+    };
+  }
+  return new StreamableHttpTransport({ url: config.url, authProvider });
 }
 
 function createTool(

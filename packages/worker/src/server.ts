@@ -5,6 +5,7 @@ import type { AgentEvent, WorkerHandlers } from "../../shared/src/grpc.js";
 import type { WorkerConfig } from "./config.js";
 import { DurableWorkerRuntime } from "./runtime.js";
 import { InvalidAgentMessage } from "./messages.js";
+import { parseMcpLoginIntent } from "../../shared/src/integration-connect.js";
 
 function hasValidToken(metadata: grpc.Metadata, expected: string): boolean {
   const value = metadata.get("authorization")[0];
@@ -133,21 +134,17 @@ export async function startWorkerServer(config: WorkerConfig): Promise<{
     },
     StartMcpLogin: async (call, callback) => {
       try {
-        const result = await runtime.startMcpLogin(call.request.serverName);
+        const result = await runtime.startMcpLogin(call.request.serverName, parseMcpLoginIntent(call.request.intent));
         callback(null, {
           accepted: true,
           error: "",
-          authorizationUrl: result.alreadyAuthorized ? "" : result.authorizationUrl,
-          state: result.alreadyAuthorized ? "" : result.state,
-          alreadyAuthorized: result.alreadyAuthorized,
+          status: result.kind,
+          ...(result.kind === "redirect" ? { authorizationUrl: result.authorizationUrl, state: result.state } : {}),
         });
       } catch (error) {
         callback(null, {
           accepted: false,
           error: safeErrorDetail(error),
-          authorizationUrl: "",
-          state: "",
-          alreadyAuthorized: false,
         });
       }
     },
