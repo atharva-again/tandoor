@@ -9,6 +9,7 @@ export interface TelegramRunContext {
   chatId: string;
   channel: string;
   timestampMs: number;
+  requestId: string;
 }
 
 /** Resolve the Telegram actor and destination from this run's placed inputs. */
@@ -53,10 +54,11 @@ export async function telegramContextForRun(
       !/^-?\d{1,20}$/.test(chatId) ||
       typeof senderName !== "string" ||
       typeof channel !== "string" ||
+      typeof requestId !== "string" ||
       typeof timestampMs !== "number" ||
       !Number.isFinite(timestampMs)
     ) continue;
-    if (interactiveOnly && (typeof requestId !== "string" || !requestId.startsWith("telegram:"))) {
+    if (interactiveOnly && !requestId.startsWith("telegram:")) {
       throw new Error("This action requires a live Telegram request, not a scheduled run.");
     }
     telegramInputs.push({
@@ -66,6 +68,7 @@ export async function telegramContextForRun(
       chatId,
       channel,
       timestampMs,
+      requestId,
     });
   }
 

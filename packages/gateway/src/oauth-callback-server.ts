@@ -11,6 +11,7 @@ import {
   MCP_OAUTH_OPEN_PATH,
 } from "../../shared/src/config.js";
 import { MCP_SIGN_IN_NAMES, type McpSignInService } from "../../shared/src/mcp-config.js";
+import type { BrowserApp } from "./browser-app.js";
 
 const GOOGLE_OAUTH_OPEN_PATH = "/oauth/google/open";
 const GOOGLE_OAUTH_LOGO_PATH = "/assets/tandoor-logo.png";
@@ -80,6 +81,7 @@ export type GoogleLoginCompletionResult = "success" | "processing" | "failed";
 export type GoogleLoginExpiryResult = "success" | "processing" | "failed";
 
 export interface OAuthCallbackOptions<T extends GoogleOAuthSession> {
+  browserApp?: BrowserApp;
   config: Pick<TandoorConfig,
     | "googleOAuthWebClientFile"
     | "googleOAuthRedirectUri"
@@ -105,7 +107,8 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
   constructor(private readonly options: OAuthCallbackOptions<T>) {}
 
   async start(): Promise<void> {
-    if (!this.options.config.googleOAuthWebClientFile && !this.options.config.mcpOAuthEnabled) return;
+    if (!this.options.config.googleOAuthWebClientFile && !this.options.config.mcpOAuthEnabled && !this.options.browserApp) return;
+    await this.options.browserApp?.prepare();
     const server = createServer((request, response) => {
       void this.handleRequest(request, response).catch(() => {
         this.respondFailure(response, request.url ?? "/");
@@ -137,6 +140,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     let route: OAuthRequestRoute | undefined;
     try {
       const path = new URL(requestTarget, "http://callback.invalid").pathname;
+      if (await this.options.browserApp?.handle(request, response, path)) return;
       route = OAUTH_ROUTES.get(path);
     } catch {
       this.respondFailure(response, requestTarget);

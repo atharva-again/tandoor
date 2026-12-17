@@ -25,6 +25,7 @@ export interface TandoorConfig {
   modelProvider: typeof FIXED_MODEL_PROVIDER;
   modelId: typeof FIXED_MODEL_ID;
   contextDevApiKey?: string;
+  browser?: { apiKey: string; origin: string };
   sarvamTtsKeyFile?: string;
   mcpServersJson?: string;
   mcpOAuthEnabled: boolean;
@@ -99,6 +100,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
   const allowedUserIds = csvSet(env.TANDOOR_ALLOWED_USER_IDS);
   const errors: string[] = [];
   const contextDevApiKey = env.TANDOOR_CONTEXT_DEV_API_KEY?.trim();
+  const kernelApiKey = env.TANDOOR_KERNEL_API_KEY?.trim();
+  const browserOrigin = env.TANDOOR_BROWSER_ORIGIN?.trim();
   const sarvamTtsKeyFile = env.TANDOOR_SARVAM_API_KEY_FILE?.trim();
   const mcpServersJson = env.TANDOOR_MCP_SERVERS_JSON?.trim();
   const googleOAuthClientFile = env.TANDOOR_GOOGLE_OAUTH_CLIENT_FILE?.trim();
@@ -127,6 +130,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
   }
   if (contextDevApiKey && /[\r\n\0]/.test(contextDevApiKey)) {
     errors.push("TANDOOR_CONTEXT_DEV_API_KEY must be a single-line API key.");
+  }
+  const browserUrl = browserOrigin ? URL.parse(browserOrigin) : null;
+  if ((kernelApiKey || browserOrigin) && (!kernelApiKey || /[\r\n\0]/.test(kernelApiKey) ||
+    !browserUrl || browserUrl.protocol !== "https:" || browserUrl.username || browserUrl.password ||
+    browserUrl.pathname !== "/" || browserUrl.search || browserUrl.hash)) {
+    errors.push("Configure TANDOOR_KERNEL_API_KEY and an HTTPS TANDOOR_BROWSER_ORIGIN without a path.");
   }
   let mcpOAuthEnabled = false;
   try {
@@ -187,6 +196,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
     modelProvider: FIXED_MODEL_PROVIDER,
     modelId: FIXED_MODEL_ID,
     ...(contextDevApiKey ? { contextDevApiKey } : {}),
+    ...(kernelApiKey && browserUrl ? { browser: { apiKey: kernelApiKey, origin: browserUrl.origin } } : {}),
     ...(sarvamTtsKeyFile ? { sarvamTtsKeyFile: resolve(sarvamTtsKeyFile) } : {}),
     ...(mcpServersJson ? { mcpServersJson } : {}),
     mcpOAuthEnabled,

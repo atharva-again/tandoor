@@ -15,6 +15,7 @@ export interface WorkerConfig {
   authToken: string;
   gogKeyringPassword: string;
   contextWebEnabled: boolean;
+  browserEnabled: boolean;
   mcpServersJson?: string;
   mcpOAuthRedirectUri: string;
   googleOAuthClientFile?: string;
@@ -47,6 +48,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     authToken,
     gogKeyringPassword,
     contextWebEnabled: env.TANDOOR_CONTEXT_WEB_ENABLED === "true",
+    browserEnabled: env.TANDOOR_BROWSER_ENABLED === "true",
     ...(env.TANDOOR_MCP_SERVERS_JSON_B64
       ? { mcpServersJson: Buffer.from(env.TANDOOR_MCP_SERVERS_JSON_B64, "base64").toString("utf8") }
       : {}),

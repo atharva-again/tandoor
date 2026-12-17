@@ -66,6 +66,7 @@ export class TelegramResponsePresenter {
     private readonly draftId: number,
     private readonly mode: ProgressMode,
     private readonly signal: AbortSignal,
+    private readonly shouldPresent: () => boolean,
   ) {}
 
   start(): void {
@@ -93,7 +94,7 @@ export class TelegramResponsePresenter {
   }
 
   private async flush(): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || !this.shouldPresent()) return;
     const { chatId } = this.identity;
     const { api } = this.ui.bot;
     const latest = this.latest;
