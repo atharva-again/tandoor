@@ -130,6 +130,7 @@ export class PodmanWorkerManager {
           FIXED_THINKING_LEVEL,
           "shared-openai-auth-v1",
           Boolean(this.config.contextDevApiKey),
+          Boolean(this.config.browser),
           this.workerMcpConfig ?? "",
           this.config.mcpOAuthRedirectUri,
           this.config.googleOAuthClientFile ?? "",
@@ -211,6 +212,7 @@ export class PodmanWorkerManager {
         ...(this.config.contextDevApiKey
           ? ["--env", "TANDOOR_CONTEXT_WEB_ENABLED=true"]
           : []),
+        ...(this.config.browser ? ["--env", "TANDOOR_BROWSER_ENABLED=true"] : []),
         "--env",
         "GOG_HOME=/tandoor/workspace/.gogcli",
         "--env",

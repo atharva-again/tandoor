@@ -42,6 +42,7 @@ import {
 } from "./gog.js";
 import { createSchedulingExtension } from "./scheduling.js";
 import { createWebTools } from "./web.js";
+import { createBrowserTools } from "./browser-tools.js";
 import { createResponseSnapshotExtension } from "./response-snapshot.js";
 import { TimeContext } from "./time-context.js";
 import { McpRuntime } from "./mcp.js";
@@ -159,6 +160,7 @@ export class DurableWorkerRuntime {
       if (config.contextWebEnabled) {
         registry.install(createWebTools({ integrationClient }));
       }
+      if (config.browserEnabled) registry.install(createBrowserTools(integrationClient, workspaceRoot));
       registry.install(
         defineExtension({
           name: "tandoor-codex-image",

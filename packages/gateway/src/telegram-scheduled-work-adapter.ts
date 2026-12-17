@@ -1,15 +1,17 @@
 import { isAdmitted, type MessageReference } from "../../shared/src/grpc.js";
 import { conversationKey, type TelegramMessageIdentity } from "../../shared/src/scope.js";
 import type { ScheduledWorkInput, ScheduledWorkTarget } from "../../shared/src/schedule-model.js";
+import { SCHEDULED_REQUEST_PREFIX } from "../../shared/src/scheduling-contract.js";
 import { unary, collectResponse, type ConnectWorker } from "./worker-client.js";
 import type { ScheduledExecution, ScheduledWorkAdapter } from "./scheduled-work-task.js";
 import { telegramIdentityForTarget } from "./telegram-destination.js";
 import { incompleteWatch, parseWatchCheck, watchRunInstructions } from "./schedule-watch-result.js";
+import type { BrowserService } from "./browser-service.js";
 
 function scheduledMessageReference(input: ScheduledWorkInput, occurrenceId: string): MessageReference {
   return {
     conversationKey: conversationKey(telegramIdentityForTarget(input.target)),
-    requestId: `tandoor-scheduled:${occurrenceId}`,
+    requestId: `${SCHEDULED_REQUEST_PREFIX}${occurrenceId}`,
   };
 }
 
@@ -18,6 +20,7 @@ export class TelegramScheduledWorkAdapter implements ScheduledWorkAdapter {
     connectWorker: ConnectWorker;
     isAllowed(identity: TelegramMessageIdentity): boolean;
     ensurePrivateChat(actorId: string): Promise<void>;
+    browser?: BrowserService;
   }) {}
 
   isAllowed(input: ScheduledWorkInput): boolean {
@@ -67,6 +70,7 @@ export class TelegramScheduledWorkAdapter implements ScheduledWorkAdapter {
     if (!isAdmitted(receipt)) throw new Error(`The worker did not admit the scheduled occurrence (${receipt.status}).`);
     if (quiet && receipt.status === "unanswered") return incompleteWatch;
     const { status, response } = await collectResponse(worker, reference, signal);
+    await this.options.browser?.finish(input.target.scope.id, reference.requestId).catch(() => undefined);
     if (!quiet) return { status: "completed", response };
     const check = status === "completed" ? parseWatchCheck(response.text) : undefined;
     return check ? { status: "checked", check, attachments: response.attachments } : incompleteWatch;

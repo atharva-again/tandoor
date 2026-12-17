@@ -96,6 +96,50 @@ configured Tandoor scopes share the service key and its quota. Search queries
 and requested page URLs/content are sent to Context.dev. These tools do not use
 website login cookies or credentials.
 
+### Hosted Browser
+
+Set `TANDOOR_KERNEL_API_KEY` and `TANDOOR_BROWSER_ORIGIN` on the **gateway**
+and route `/browser/app` and `/browser/app/*` on that HTTPS origin to the
+existing loopback callback listener (`TANDOOR_GOOGLE_OAUTH_CALLBACK_PORT`,
+default `8787`). Preserve the public `Host` header. Rebuild the worker image and
+restart Tandoor after enabling it. Workers receive only a feature flag. All
+browser usage is billed to Tandoor's Kernel account; end users do not need a
+Kernel account. Workers need outbound access to Kernel's session WebSocket
+endpoints (typically port `8443`). The shared Kernel API key stays in the
+gateway.
+
+Tandoor exposes `browser_navigate`, `browser_inspect`, `browser_act`,
+`browser_download`, and `browser_request_user`. The worker controls only the
+browser issued for its current task, using Playwright's native page snapshots
+and element refs. The gateway owns session creation, access and cleanup. A
+private Telegram button opens the React sign-in form.
+Passwords and verification codes go directly to Kernel. Kernel saves
+credentials by default and Tandoor reuses an isolated profile per Telegram user
+and website hostname. Reauthentication may still need the user. Use
+`/browser_disconnect` to list connections or `/browser_disconnect example.com`
+to remove a site's saved credential and profile.
+
+If a website, Google, GitHub, Metakip, or Cloudflare sign-in times out, Tandoor
+updates the sign-in message. Tap **Try Again** or ask for a fresh link in chat;
+no exact phrase is required. A website retry keeps the original site. Signing in
+saves account access but does not rerun the original request. Return to Telegram
+and tell Tandoor what you want to do next.
+
+Tandoor can click controls, use filters and tabs, fill non-secret fields, and
+perform submissions or uploads the user has authorized without asking for
+approval at every step. For an upload, send the file to Tandoor in Telegram
+or put it in the task workspace. Browser downloads, including button-driven
+downloads, return a workspace path. File transfers are capped at 10 MiB per
+file. Tandoor checks the outcome of submissions and does not automatically
+repeat an uncertain action.
+
+Browsing supports public HTTP(S) sites; managed sign-in requires HTTPS. Each
+browser is restricted to the exact public hostname(s) selected at creation.
+Additional hostnames can be declared for known assets or redirect
+destinations. A saved sign-in is attached only for the browser's primary
+hostname. **Open Browser** hands temporary control to the user on request and
+closes that session when they finish.
+
 The agent can create one-time reminders and recurring work with `schedule_work`,
 inspect it with `list_scheduled_work`, and cancel, pause, or resume it with the
 corresponding scheduling tools. `/scheduled` lists work in the current chat;

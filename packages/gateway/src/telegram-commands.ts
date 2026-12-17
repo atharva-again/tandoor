@@ -9,6 +9,7 @@ import type { TelegramUI } from "./telegram-ui.js";
 import type { TelegramGoogleAuth } from "./telegram-google-auth.js";
 import type { TelegramSchedulingIntegration } from "./telegram-scheduling-integration.js";
 import type { TelegramMcpAuth } from "./telegram-mcp-auth.js";
+import type { BrowserService } from "./browser-service.js";
 
 export const TELEGRAM_COMMANDS = [
   { command: "start", description: "Start Tandoor" },
@@ -18,6 +19,7 @@ export const TELEGRAM_COMMANDS = [
   { command: "abort", description: "Stop The Current Run" },
   { command: "session", description: "Show Session Details And Usage" },
   { command: "scheduled", description: "View And Manage Scheduled Work" },
+  { command: "browser_disconnect", description: "View Or Disconnect Website Accounts" },
   { command: "login_google", description: "Connect A Google Account" },
   { command: "logout_google", description: "Disconnect A Google Account" },
   { command: "cancel_google_login", description: "Cancel Google Sign-In" },
@@ -44,6 +46,7 @@ export class TelegramCommands {
     scheduling: TelegramSchedulingIntegration;
     mcpAuth: TelegramMcpAuth;
     googleLoginEnabled: boolean;
+    browser?: BrowserService;
     playback?: HearMessageOptions;
   }) {}
 
@@ -103,6 +106,9 @@ export class TelegramCommands {
         const text = await scheduling.command(workerScope(identity), identity, args);
         for (const chunk of splitTelegramText(text)) await reply(chunk);
       },
+      browser_disconnect: async () => reply(this.options.browser
+        ? await this.options.browser.disconnect(String(identity.senderId), args)
+        : "Tandoor’s hosted browser is not configured."),
       login_google: async () => {
         if (!this.options.googleLoginEnabled) {
           await reply("Google sign in needs TANDOOR_GOOGLE_OAUTH_WEB_CLIENT_FILE configured. Restart Tandoor after setting it.");
@@ -132,6 +138,7 @@ export class TelegramCommands {
     if (!handlers[name] && !action) return false;
     try {
       if (action) {
+        if (action === "abort" || action === "reset") await this.options.browser?.cancel(String(identity.senderId));
         const result = await control(action);
         if (result.accepted && action === "session") await sendRichMarkdownMessage(ctx, identity, result.message, this.options.playback);
         else await reply(result.accepted ? result.message : `Tandoor: ${result.message}`);

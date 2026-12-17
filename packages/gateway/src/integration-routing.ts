@@ -3,6 +3,8 @@ import type { WorkerScope } from "../../shared/src/scope.js";
 import { GITHUB_MCP_TOKEN_OPERATION, GITHUB_MCP_TOKEN_SERVICE } from "../../shared/src/github-mcp.js";
 import { INTEGRATION_CONNECT_OPERATION, INTEGRATION_CONNECT_SERVICE } from "../../shared/src/integration-connect.js";
 import { isScheduleOperation } from "../../shared/src/scheduling-contract.js";
+import { BROWSER_OPERATIONS, BROWSER_SERVICE } from "../../shared/src/browser-contract.js";
+import { SIGN_IN_RETRY_OPERATION } from "../../shared/src/sign-in-retry.js";
 
 export function validateIntegrationRequest(
   sourceScope: WorkerScope,
@@ -37,8 +39,10 @@ export function validateIntegrationRequest(
     const schedulingRequest =
       request.integrationId === "tandoor_scheduling" && isScheduleOperation(request.operation);
     const connectRequest = request.integrationId === INTEGRATION_CONNECT_SERVICE &&
-      request.operation === INTEGRATION_CONNECT_OPERATION;
-    if (!contextWebRequest && !schedulingRequest && !gitHubToken && !connectRequest) {
+      (request.operation === INTEGRATION_CONNECT_OPERATION || request.operation === SIGN_IN_RETRY_OPERATION);
+    const browserRequest = request.integrationId === BROWSER_SERVICE &&
+      BROWSER_OPERATIONS.some((operation) => operation === request.operation);
+    if (!contextWebRequest && !schedulingRequest && !gitHubToken && !connectRequest && !browserRequest) {
       throw new Error("The requested service integration is not available.");
     }
     return;

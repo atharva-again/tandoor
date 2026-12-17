@@ -23,6 +23,8 @@
   "devDependencies": {
     "@types/node": "^26.6.6",
     "@types/proper-lockfile": "4.1.4",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
@@ -35,12 +37,19 @@
     "@earendil-works/pi-schema": "1.7.0",
     "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
+    "@onkernel/managed-auth-react": "^0.6.0",
+    "@onkernel/sdk": "^0.162.0",
+    "@tandoor/brand": "workspace:*",
     "abort-controller": "3.0.0",
     "context.dev": "3.30.0",
     "croner": "^10.0.1",
     "entities": "4.5.0",
+    "esbuild": "^0.28.2",
     "grammy": "^1.46.0",
     "marked": "18.3.0",
-    "proper-lockfile": "^4.1.2"
+    "playwright-core": "1.66.0",
+    "proper-lockfile": "^4.1.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }

@@ -8,6 +8,7 @@ import { MCP_LOGIN_TTL_MS } from "../../shared/src/mcp-oauth-login.js";
 import { parseIntegrationConnectRequest, type IntegrationConnectStatus, type McpLoginIntent } from "../../shared/src/integration-connect.js";
 import type { GitHubMcpAuth } from "./github-mcp-auth.js";
 import { workerMcpLoginBackend, type McpLoginBackend } from "./mcp-login-backend.js";
+import { publishSignInMessage, SignInMessageNotConfirmed, type TelegramSignInRecovery } from "./telegram-sign-in-recovery.js";
 
 interface ActiveMcpLogin {
   state: string;
@@ -18,6 +19,7 @@ interface ActiveMcpLogin {
   authorizationUrl: string;
   expiresAt: number;
   expiryTimer: ReturnType<typeof setTimeout>;
+  messageId?: number;
   completion?: Promise<"success" | "failed">;
 }
 
@@ -33,6 +35,7 @@ export class TelegramMcpAuth {
     private readonly config: Pick<TandoorConfig, "mcpOAuthRedirectUri" | "mcpServersJson">,
     private readonly connectWorker: ConnectWorker,
     private readonly github: GitHubMcpAuth,
+    private readonly recovery: TelegramSignInRecovery,
   ) {
     this.servers = parseMcpServerConfigs(config.mcpServersJson);
   }
@@ -60,6 +63,7 @@ export class TelegramMcpAuth {
       const backend = await this.loginBackend(workerScope(identity), serverName);
       const result = await backend.start(intent);
       if (result.kind === "no_offer") return "no_offer";
+      this.recovery.forget(identity.senderId, serverName);
       this.removeLogins(identity.senderId, serverName);
       if (result.kind === "authorized") return "connected";
 
@@ -76,9 +80,12 @@ export class TelegramMcpAuth {
       openUrl.searchParams.set("state", state);
       const copyLink = openUrl.toString();
       const copyLinkAvailable = copyLink.length <= 256;
-      const expiryTimer = setTimeout(() => this.removeLogin(state), MCP_LOGIN_TTL_MS);
+      const expiryTimer = setTimeout(() => {
+        const login = this.logins.get(state);
+        if (login) void this.expireLogin(login).catch(() => undefined);
+      }, MCP_LOGIN_TTL_MS);
       expiryTimer.unref?.();
-      this.logins.set(state, {
+      const login: ActiveMcpLogin = {
         state,
         serverName,
         userId: identity.senderId,
@@ -87,24 +94,27 @@ export class TelegramMcpAuth {
         authorizationUrl: authorizationUrl.href,
         expiresAt: Date.now() + MCP_LOGIN_TTL_MS,
         expiryTimer,
-      });
+      };
+      this.logins.set(state, login);
       try {
         const consent = serverName === "cloudflare"
           ? "Tap the button below. On Cloudflare’s consent screen, choose Full access for the widest coverage, or choose fewer permissions."
           : "Tap the button below and approve access.";
-        await this.ui.bot.api.sendMessage(
-          identity.chatId,
+        login.messageId = await publishSignInMessage(
+          this.ui.bot.api, identity.chatId, undefined,
           `Connect ${displayName} to your Tandoor account. ${consent} Then return to Telegram.${copyLinkAvailable ? " If needed, use Copy Link and paste it into your browser." : ""}`,
           {
-            reply_markup: {
-              inline_keyboard: [
-                [{ text: `Connect ${displayName}`, url: copyLink }],
-                ...(copyLinkAvailable ? [[{ text: "Copy Link", copy_text: { text: copyLink } }]] : []),
-              ],
-            },
+            inline_keyboard: [
+              [{ text: `Connect ${displayName}`, url: copyLink }],
+              ...(copyLinkAvailable ? [[{ text: "Copy Link", copy_text: { text: copyLink } }]] : []),
+            ],
           },
         );
       } catch (error) {
+        // Telegram may already have delivered a usable link. Keep it valid until expiry.
+        if (error instanceof SignInMessageNotConfirmed) {
+          throw new SignInMessageNotConfirmed("Check below for a new sign-in message before trying again.", { cause: error });
+        }
         this.removeLogin(state);
         await backend.cancel(state).catch(() => undefined);
         throw error;
@@ -164,6 +174,23 @@ export class TelegramMcpAuth {
     }
   }
 
+  private async expireLogin(login: ActiveMcpLogin): Promise<void> {
+    await this.withServerOperation(login.userId, login.serverName, async () => {
+      if (this.logins.get(login.state) !== login || login.completion) return;
+      this.removeLogin(login.state);
+      const identity: TelegramMessageIdentity = { senderId: login.userId, chatId: login.chatId, chatType: "private" };
+      const name = MCP_SIGN_IN_NAMES[login.serverName];
+      await this.recovery.show(identity, login.serverName, login.messageId, `Your ${name} sign-in timed out.`, async () => {
+        const result = await this.begin(identity, login.serverName, "explicit");
+        return result === "sent" || result === "connected" ? result : "not_sent";
+      });
+    });
+  }
+
+  stop(): void {
+    for (const state of this.logins.keys()) this.removeLogin(state);
+  }
+
   async cancel(
     identity: TelegramMessageIdentity,
     serverName: McpSignInService,
@@ -172,6 +199,7 @@ export class TelegramMcpAuth {
     if (identity.chatType !== "private") throw new Error("MCP sign-in is available in private chat only.");
     this.assertServer(serverName);
     return this.withServerOperation(identity.senderId, serverName, async () => {
+      this.recovery.forget(identity.senderId, serverName);
       await announceStarting();
       const pending = [...this.logins.values()].find((login) =>
         login.userId === identity.senderId && login.serverName === serverName,
@@ -191,6 +219,7 @@ export class TelegramMcpAuth {
     if (identity.chatType !== "private") throw new Error("MCP sign-out is available in private chat only.");
     this.assertServer(serverName);
     return this.withServerOperation(identity.senderId, serverName, async () => {
+      this.recovery.forget(identity.senderId, serverName);
       await announceStarting();
       const backend = await this.loginBackend(workerScope(identity), serverName);
       const result = await backend.logout();
@@ -222,8 +251,8 @@ export class TelegramMcpAuth {
 
   private validLogin(state: string): ActiveMcpLogin | undefined {
     const login = this.logins.get(state);
-    if (!login || Date.now() > login.expiresAt) {
-      if (login) this.removeLogin(state);
+    if (!login || Date.now() >= login.expiresAt) {
+      if (login) void this.expireLogin(login).catch(() => undefined);
       return undefined;
     }
     return login;

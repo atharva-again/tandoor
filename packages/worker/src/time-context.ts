@@ -1,5 +1,6 @@
 import { defineExtension, GenerationTask, hook } from "@earendil-works/pi-durable";
 import type { AgentMessage } from "../../shared/src/grpc.js";
+import { SCHEDULED_REQUEST_PREFIX } from "../../shared/src/scheduling-contract.js";
 
 function formatTime(timestampMs: number, timeZone?: string): string | undefined {
   const date = new Date(timestampMs);
@@ -18,7 +19,7 @@ function formatTime(timestampMs: number, timeZone?: string): string | undefined 
 
 export function inputTimeContext(message: AgentMessage, admittedAt: number): string | undefined {
   const time = formatTime(message.timestampMs, message.timeZone);
-  if (message.requestId.startsWith("tandoor-scheduled:")) {
+  if (message.requestId.startsWith(SCHEDULED_REQUEST_PREFIX)) {
     const start = formatTime(admittedAt, message.timeZone);
     return [
       "<tandoor-time>",

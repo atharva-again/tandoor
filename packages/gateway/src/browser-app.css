@@ -1,0 +1,66 @@
+@import "@tandoor/brand/styles.css";
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+}
+
+.browser-shell {
+  box-sizing: border-box;
+  width: min(100%, 27rem);
+  margin-inline: auto;
+  padding: 1.25rem max(1rem, env(safe-area-inset-right)) max(1.25rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+}
+
+.browser-logo { display: block; margin-bottom: 1rem; }
+
+.browser-title,
+.browser-status h1 {
+  margin: 0 0 1rem;
+  font-size: 1.375rem;
+  font-weight: 640;
+  letter-spacing: -.04em;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.browser-auth .kma-root {
+  min-height: auto;
+  padding: 0;
+  align-items: stretch;
+  --kma-color-primary-bright: var(--text);
+}
+
+.browser-auth .kma-card { border: 0; padding: 0; }
+.browser-auth .kma-title { font-size: 1.125rem; overflow-wrap: anywhere; }
+.browser-auth .kma-step__header { text-align: start; }
+.browser-auth .kma-step__header > :empty,
+.browser-auth .kma-step__header:has(.kma-title:empty):not(:has(.kma-subtitle:not(:empty))),
+.browser-auth .kma-step__icon-wrap:has(.kma-site-icon) { display: none; }
+
+/* Monochrome provider controls without changing the remote verification iframe. */
+.browser-auth :is(img, svg, .kma-external-action__badge, .kma-circle-icon--warning) { filter: grayscale(1); }
+.browser-auth input { min-height: 2.75rem; font-size: 1rem; }
+.browser-auth button { min-height: 2.75rem; }
+
+.browser-status p, .browser-handoff p { margin: 0; }
+.browser-actions { display: flex; flex-wrap: wrap; gap: .625rem; margin-top: 1rem; }
+
+.browser-button {
+  display: inline-grid;
+  place-items: center;
+  min-height: 2.75rem;
+  padding: .5rem .875rem;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  color: var(--text);
+  background: var(--page);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.browser-button--primary { color: var(--page); background: var(--text); border-color: var(--text); }
+.browser-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.browser-button:disabled { opacity: .65; cursor: wait; }

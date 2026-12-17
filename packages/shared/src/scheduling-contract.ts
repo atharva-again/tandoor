@@ -1,5 +1,7 @@
 import { isRecord } from "./schedule-model.js";
 
+export const SCHEDULED_REQUEST_PREFIX = "tandoor-scheduled:";
+
 const scheduleOperations = ["create", "list", "cancel", "pause", "resume", "set_timezone", "set_delivery"] as const;
 export type ScheduleOperation = (typeof scheduleOperations)[number];
 

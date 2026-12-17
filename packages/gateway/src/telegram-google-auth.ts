@@ -25,6 +25,8 @@ import {
 import type { TelegramUI } from "./telegram-ui.js";
 import { unary, type ConnectWorker } from "./worker-client.js";
 import type { TelegramLoginCoordinator } from "./telegram-login-coordinator.js";
+import { publishSignInMessage, SignInMessageNotConfirmed, type TelegramSignInRecovery } from "./telegram-sign-in-recovery.js";
+import { classifyTelegramSendFailure } from "./telegram-send-policy.js";
 
 interface ActiveGoogleLogin extends GoogleOAuthSession {
   flowId: string;
@@ -32,6 +34,8 @@ interface ActiveGoogleLogin extends GoogleOAuthSession {
   worker: WorkerClient;
   authChatId: number;
   statusMessageId?: number;
+  expiryTimer?: ReturnType<typeof setTimeout>;
+  expiring?: Promise<GoogleLoginExpiryResult>;
   release(): void;
 }
 
@@ -41,6 +45,9 @@ type GoogleAction =
   | { type: "cancel_google_login"; flowId: string };
 
 const GOOGLE_OAUTH_OPEN_PATH = "/oauth/google/open";
+const GOOGLE_PROMPT_MS = 9 * 60_000;
+type MessageDelivery = "sent" | "not_sent" | "unconfirmed";
+type GooglePromptOutcome = MessageDelivery | "email_requested";
 
 export class TelegramGoogleAuth {
   private readonly googleLoginsByUser = new Map<number, ActiveGoogleLogin>();
@@ -54,6 +61,7 @@ export class TelegramGoogleAuth {
     >,
     private readonly connectWorker: ConnectWorker,
     private readonly logins: TelegramLoginCoordinator,
+    private readonly recovery: TelegramSignInRecovery,
   ) {}
 
   callbackHandlers(): OAuthCallbackOptions<ActiveGoogleLogin>["google"] {
@@ -91,7 +99,7 @@ export class TelegramGoogleAuth {
     login: ActiveGoogleLogin,
     authUrl: string,
   ): Promise<GoogleLoginCompletionResult> {
-    if (login.state.status !== "awaiting_callback") return "failed";
+    if (login.expiring || login.state.status !== "awaiting_callback") return "failed";
     const callbackState = login.state;
     login.state = { ...callbackState, status: "completing" };
     await this.updateGoogleLoginStatus(login, "Checking Google Sign In…");
@@ -111,6 +119,7 @@ export class TelegramGoogleAuth {
           oauthState: callbackState.oauthState,
           expiresAt: callbackState.expiresAt,
         };
+        this.scheduleExpiry(login, callbackState.expiresAt);
         const friendlyError = /no refresh token received/i.test(result.error)
           ? "Google didn't finish connecting your account. Please try again and approve the access Google asks you about."
           : "Tandoor couldn't finish connecting your Google account. Please try again.";
@@ -142,6 +151,7 @@ export class TelegramGoogleAuth {
     } catch {
       if (this.googleLoginsByUser.get(login.userId) === login) {
         login.state = { ...callbackState, retryAuthUrl: authUrl };
+        this.scheduleExpiry(login, callbackState.expiresAt);
         await this.updateGoogleLoginStatus(
           login,
           [
@@ -157,6 +167,7 @@ export class TelegramGoogleAuth {
   }
 
   private removeGoogleLogin(login: ActiveGoogleLogin): void {
+    clearTimeout(login.expiryTimer);
     if (this.googleLoginsByUser.get(login.userId) === login) {
       this.googleLoginsByUser.delete(login.userId);
       login.release();
@@ -169,12 +180,24 @@ export class TelegramGoogleAuth {
     }
   }
 
-  private async expireGoogleLogin(login: ActiveGoogleLogin): Promise<GoogleLoginExpiryResult> {
+  private scheduleExpiry(login: ActiveGoogleLogin, deadline: number): void {
+    clearTimeout(login.expiryTimer);
+    login.expiryTimer = setTimeout(() => { void this.expireGoogleLogin(login).catch(() => undefined); },
+      Math.max(0, deadline - Date.now()));
+    login.expiryTimer.unref?.();
+  }
+
+  private expireGoogleLogin(login: ActiveGoogleLogin): Promise<GoogleLoginExpiryResult> {
+    if (login.expiring) return login.expiring;
+    const expiration = this.finishExpiredLogin(login).finally(() => { delete login.expiring; });
+    login.expiring = expiration;
+    return expiration;
+  }
+
+  private async finishExpiredLogin(login: ActiveGoogleLogin): Promise<GoogleLoginExpiryResult> {
+    if (this.googleLoginsByUser.get(login.userId) !== login) return "failed";
     const state = login.state;
-    if (state.status === "completing") {
-      await this.updateGoogleLoginStatus(login, "Google Sign In Is Finishing. Check Telegram for the final result.");
-      return "processing";
-    }
+    if (state.status === "starting" || state.status === "completing") return "processing";
     if (state.status === "awaiting_callback") {
       let result: GoogleLoginCancelResponse;
       try {
@@ -182,12 +205,15 @@ export class TelegramGoogleAuth {
           login.worker,
           "cancelGoogleLogin",
           { sessionId: state.sessionId },
+          { timeoutMs: 8_000 },
         );
       } catch {
+        if (this.googleLoginsByUser.get(login.userId) !== login) return "failed";
         await this.updateGoogleLoginStatus(
           login,
-          "Google Sign In Expired, but Tandoor could not confirm its final state. Check Telegram before starting again.",
+          "Your Google sign-in timed out. I’m checking whether it finished before sending another link.",
         );
+        this.scheduleExpiry(login, Date.now() + 15_000);
         return "processing";
       }
       if (result.status === "completing") {
@@ -204,8 +230,18 @@ export class TelegramGoogleAuth {
       }
     }
     this.removeGoogleLogin(login);
-    await this.updateGoogleLoginStatus(login, "Google Sign In Expired. Run /login_google to start again.");
+    await this.offerGoogleRetry(login, state.status === "awaiting_callback" ? state.email : undefined);
     return "failed";
+  }
+
+  private async offerGoogleRetry(login: ActiveGoogleLogin, email: string | undefined): Promise<void> {
+    const identity: TelegramMessageIdentity = { senderId: login.userId, chatId: login.authChatId, chatType: "private" };
+    await this.recovery.show(identity, "google", login.statusMessageId, "Your Google sign-in timed out.", async () => {
+      const worker = await this.connectWorker({ kind: "user", id: String(login.userId) });
+      const outcome = await this.beginGoogleLoginPrompt(identity, worker, email);
+      if (outcome === "unconfirmed") throw new SignInMessageNotConfirmed("Check below for a new Google sign-in message.");
+      return outcome;
+    });
   }
 
   private async listGoogleAccounts(worker: WorkerClient): Promise<string[]> {
@@ -361,54 +397,57 @@ export class TelegramGoogleAuth {
   async beginGoogleLoginPrompt(
     identity: TelegramMessageIdentity,
     worker: WorkerClient,
-  ): Promise<boolean> {
+    email?: string,
+  ): Promise<GooglePromptOutcome> {
     const release = this.logins.claim(identity.senderId);
     if (!release) {
       await this.gateway.bot.api.sendMessage(
         identity.chatId,
         "You already have a login in progress. Finish it or use /cancel_google_login first.",
       );
-      return false;
+      return "not_sent";
     }
 
+    this.recovery.forget(identity.senderId, "google");
     const authChatId = identity.chatId;
     const flowId = randomUUID().slice(0, 16);
-    let statusMessage: { message_id: number };
-    try {
-      statusMessage = await this.gateway.bot.api.sendMessage(
-        authChatId,
-        [
-          "Google Sign In",
-          "",
-          "Send the Google account email address you want to connect.",
-          "",
-          "You can connect more accounts later by running /login_google again.",
-          "",
-          "This account will be used in your private chats.",
-        ].join("\n"),
-        {
-          reply_markup: { inline_keyboard: [[this.button("Cancel Login", { type: "cancel_google_login", flowId })]] },
-        },
-      );
-    } catch {
+    const login: ActiveGoogleLogin = {
+      flowId, userId: identity.senderId, worker, authChatId,
+      state: { status: "awaiting_email" }, release,
+    };
+    if (email) {
+      this.googleLoginsByUser.set(identity.senderId, login);
+      const outcome = await this.startGoogleLoginForEmail(login, email);
+      if (outcome === "not_sent" && this.googleLoginsByUser.get(login.userId) === login) {
+        const state = login.state;
+        this.removeGoogleLogin(login);
+        if (state.status === "awaiting_callback") {
+          await unary(worker, "cancelGoogleLogin", { sessionId: state.sessionId }).catch(() => undefined);
+        }
+      }
+      return outcome;
+    }
+    const delivery = await this.updateGoogleLoginStatus(login, [
+      "Google Sign In",
+      "",
+      "Send the Google account email address you want to connect.",
+      "",
+      "You can connect more accounts later by running /login_google again.",
+      "",
+      "This account will be used in your private chats.",
+    ].join("\n"), this.googleCancelMarkup(login));
+    if (delivery === "not_sent") {
       release();
       await this.gateway.bot.api.sendMessage(
         identity.chatId,
         "I cannot message you privately yet. Open this bot's private chat and send /start, then try /login_google again.",
-      );
-      return false;
+      ).catch(() => undefined);
+      return delivery;
     }
 
-    this.googleLoginsByUser.set(identity.senderId, {
-      flowId,
-      userId: identity.senderId,
-      worker,
-      authChatId,
-      statusMessageId: statusMessage.message_id,
-      state: { status: "awaiting_email" },
-      release,
-    });
-    return true;
+    this.googleLoginsByUser.set(identity.senderId, login);
+    this.scheduleExpiry(login, Date.now() + GOOGLE_PROMPT_MS);
+    return delivery === "sent" ? "email_requested" : delivery;
   }
 
   async handleGoogleLoginReply(ctx: Context, identity: TelegramMessageIdentity): Promise<boolean> {
@@ -441,109 +480,13 @@ export class TelegramGoogleAuth {
     }
 
     if (login.state.status === "awaiting_email") {
-      login.state = { status: "starting" };
-      delete login.statusMessageId;
-      let response: GoogleLoginStartResponse;
-      try {
-        response = await unary(login.worker, "startGoogleLogin", { email: text });
-      } catch {
-        if (this.googleLoginsByUser.get(login.userId) !== login) return true;
-        login.state = { status: "awaiting_email" };
-        await this.sendGoogleLoginStatus(
-          login,
-        "Could Not Start Google Sign In.\n\nSend the Google account email address again, or use /cancel_google_login.",
-          this.googleCancelMarkup(login),
-        );
-        return true;
-      }
-      if (this.googleLoginsByUser.get(login.userId) !== login) {
-        if (response.sessionId) {
-          await unary(
-            login.worker,
-            "cancelGoogleLogin",
-            { sessionId: response.sessionId },
-          ).catch(() => undefined);
-        }
-        return true;
-      }
-      if (!response.accepted || !response.sessionId || !response.authUrl) {
-        login.state = { status: "awaiting_email" };
-        await this.sendGoogleLoginStatus(
-          login,
-        `${response.error || "Could not start Google sign in."}\n\nSend the Google account email address again, or use /cancel_google_login.`,
-          this.googleCancelMarkup(login),
-        );
-        return true;
-      }
-
-      let oauthState: string | null;
-      try {
-        const authUrl = new URL(response.authUrl);
-        oauthState =
-          authUrl.protocol === "https:" && authUrl.hostname === "accounts.google.com"
-            ? authUrl.searchParams.get("state")
-            : null;
-      } catch {
-        oauthState = null;
-      }
-      if (!oauthState || oauthState.length > 1_024 || this.googleLoginsByState.has(oauthState)) {
-        await unary(
-          login.worker,
-          "cancelGoogleLogin",
-          { sessionId: response.sessionId },
-        ).catch(() => undefined);
-        login.state = { status: "awaiting_email" };
-        await this.sendGoogleLoginStatus(
-          login,
-          "Google returned an invalid sign-in link. Send the account email again to retry.",
-          this.googleCancelMarkup(login),
-        );
-        return true;
-      }
-
-      login.state = {
-        status: "awaiting_callback",
-        sessionId: response.sessionId,
-        email: response.email,
-        authUrl: response.authUrl,
-        oauthState,
-        expiresAt: Date.now() + 9 * 60_000,
-      };
-      this.googleLoginsByState.set(oauthState, login);
-      const browserAuthLink = new URL(GOOGLE_OAUTH_OPEN_PATH, this.config.googleOAuthRedirectUri);
-      browserAuthLink.searchParams.set("state", oauthState);
-      const copyLink = browserAuthLink.toString();
-      const copyLinkAvailable = copyLink.length <= 256;
-      const handoffButtons: InlineKeyboardButton[][] = [
-        [{ text: "Open Google Sign In", url: copyLink }],
-        ...(copyLinkAvailable ? [[{ text: "Copy Link", copy_text: { text: copyLink } }]] : []),
-        ...this.googleCancelMarkup(login).inline_keyboard,
-      ];
-      await this.sendGoogleLoginStatus(
-        login,
-        [
-          `Connect ${response.email} To Tandoor`,
-          "",
-          "Tap Open Google Sign In below to continue.",
-          "",
-          ...(copyLinkAvailable
-            ? ["If Google isn't signed in there, tap Copy Link and paste it into your browser."]
-            : []),
-          "",
-          "Please finish sign-in within 10 minutes.",
-          "",
-          "After you approve access, Google should return you to Tandoor automatically.",
-          "",
-          "If the return page has a problem, copy its address and send it here. Tandoor will delete that message after using it.",
-        ].join("\n"),
-        { inline_keyboard: handoffButtons },
-      );
+      await this.startGoogleLoginForEmail(login, text);
       return true;
     }
 
     const callbackState = login.state;
-    if (callbackState.status !== "awaiting_callback") {
-      await this.gateway.reply(ctx, identity, "Google sign in is still starting. Please try again in a moment.");
+    if (Date.now() >= callbackState.expiresAt) {
+      await this.expireGoogleLogin(login);
       return true;
     }
     if (!isGoogleCallbackUrl(text)) {
@@ -559,6 +502,78 @@ export class TelegramGoogleAuth {
     return true;
   }
 
+  private async startGoogleLoginForEmail(login: ActiveGoogleLogin, email: string): Promise<GooglePromptOutcome> {
+    const current = () => this.googleLoginsByUser.get(login.userId) === login;
+    const askForEmailAgain = async (reason: string): Promise<GooglePromptOutcome> => {
+      if (!current()) return "not_sent";
+      login.state = { status: "awaiting_email" };
+      this.scheduleExpiry(login, Date.now() + GOOGLE_PROMPT_MS);
+      const delivery = await this.updateGoogleLoginStatus(
+        login, `${reason}\n\nSend the Google account email address again, or use /cancel_google_login.`,
+        this.googleCancelMarkup(login),
+      );
+      return delivery === "sent" ? "email_requested" : delivery;
+    };
+    clearTimeout(login.expiryTimer);
+    login.state = { status: "starting" };
+    let response: GoogleLoginStartResponse;
+    try {
+      response = await unary(login.worker, "startGoogleLogin", { email });
+    } catch {
+      return askForEmailAgain("Could not start Google sign-in.");
+    }
+    if (!current()) {
+      if (response.sessionId) {
+        await unary(login.worker, "cancelGoogleLogin", { sessionId: response.sessionId }).catch(() => undefined);
+      }
+      return "not_sent";
+    }
+    if (!response.accepted || !response.sessionId || !response.authUrl) {
+      return askForEmailAgain(response.error || "Could not start Google sign-in.");
+    }
+    const authUrl = URL.parse(response.authUrl);
+    const oauthState = authUrl?.protocol === "https:" && authUrl.hostname === "accounts.google.com"
+      ? authUrl.searchParams.get("state") : null;
+    if (!oauthState || oauthState.length > 1_024 || this.googleLoginsByState.has(oauthState)) {
+      await unary(login.worker, "cancelGoogleLogin", { sessionId: response.sessionId }).catch(() => undefined);
+      return askForEmailAgain("Google returned an invalid sign-in link.");
+    }
+    login.state = {
+      status: "awaiting_callback", sessionId: response.sessionId, email: response.email,
+      authUrl: response.authUrl, oauthState, expiresAt: Date.now() + GOOGLE_PROMPT_MS,
+    };
+    this.googleLoginsByState.set(oauthState, login);
+    this.scheduleExpiry(login, login.state.expiresAt);
+    const browserAuthLink = new URL(GOOGLE_OAUTH_OPEN_PATH, this.config.googleOAuthRedirectUri);
+    browserAuthLink.searchParams.set("state", oauthState);
+    const copyLink = browserAuthLink.toString();
+    const copyLinkAvailable = copyLink.length <= 256;
+    const handoffButtons: InlineKeyboardButton[][] = [
+      [{ text: "Open Google Sign In", url: copyLink }],
+      ...(copyLinkAvailable ? [[{ text: "Copy Link", copy_text: { text: copyLink } }]] : []),
+      ...this.googleCancelMarkup(login).inline_keyboard,
+    ];
+    return this.updateGoogleLoginStatus(
+      login,
+      [
+        `Connect ${response.email} To Tandoor`,
+        "",
+        "Tap Open Google Sign In below to continue.",
+        "",
+        ...(copyLinkAvailable
+          ? ["If Google isn't signed in there, tap Copy Link and paste it into your browser."]
+          : []),
+        "",
+        "Please finish sign-in within 9 minutes.",
+        "",
+        "After you approve access, Google should return you to Tandoor automatically.",
+        "",
+        "If the return page has a problem, copy its address and send it here. Tandoor will delete that message after using it.",
+      ].join("\n"),
+      { inline_keyboard: handoffButtons },
+    );
+  }
+
   private googleCancelMarkup(login: ActiveGoogleLogin): InlineKeyboardMarkup {
     return {
       inline_keyboard: [[this.button("Cancel Login", { type: "cancel_google_login", flowId: login.flowId })]],
@@ -569,32 +584,22 @@ export class TelegramGoogleAuth {
     login: ActiveGoogleLogin,
     text: string,
     replyMarkup?: InlineKeyboardMarkup,
-  ): Promise<void> {
-    if (login.statusMessageId === undefined) {
-      await this.sendGoogleLoginStatus(login, text, replyMarkup);
-      return;
-    }
-    await this.gateway.bot.api.editMessageText(login.authChatId, login.statusMessageId, text, {
-      reply_markup: replyMarkup ?? { inline_keyboard: [] },
-    }).catch(() => undefined);
-  }
-
-  private async sendGoogleLoginStatus(
-    login: ActiveGoogleLogin,
-    text: string,
-    replyMarkup?: InlineKeyboardMarkup,
-  ): Promise<void> {
+  ): Promise<MessageDelivery> {
     try {
-      const message = await this.gateway.bot.api.sendMessage(login.authChatId, text, {
-        reply_markup: replyMarkup ?? { inline_keyboard: [] },
-      });
-      login.statusMessageId = message.message_id;
-    } catch {
-      // Keep the login active so the user can retry or cancel.
+      login.statusMessageId = await publishSignInMessage(this.gateway.bot.api, login.authChatId, login.statusMessageId,
+        text, replyMarkup ?? { inline_keyboard: [] });
+      return "sent";
+    } catch (error) {
+      return error instanceof SignInMessageNotConfirmed || classifyTelegramSendFailure(error).kind === "unconfirmed"
+        ? "unconfirmed" : "not_sent";
     }
   }
 
   async cancelGoogleLogin(login: ActiveGoogleLogin): Promise<void> {
+    if (login.expiring) {
+      await login.expiring;
+      return;
+    }
     const state = login.state;
     if (state.status === "completing") {
       await this.updateGoogleLoginStatus(
@@ -636,7 +641,7 @@ export class TelegramGoogleAuth {
       }
       if (result.status === "inactive") {
         this.removeGoogleLogin(login);
-        await this.updateGoogleLoginStatus(login, "Google Sign In Expired. Run /login_google to start again.");
+        await this.offerGoogleRetry(login, state.email);
         return;
       }
     }

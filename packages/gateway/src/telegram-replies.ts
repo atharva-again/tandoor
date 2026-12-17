@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineTask, type TaskId } from "@earendil-works/pi-durable";
+import type { AgentResponse } from "../../shared/src/agent-response.js";
 import type { MessageReference } from "../../shared/src/grpc.js";
 import { isRecord, isScheduledWorkTarget, type ScheduledWorkTarget } from "../../shared/src/schedule-model.js";
 import type { TelegramMessageIdentity } from "../../shared/src/scope.js";
@@ -15,6 +16,7 @@ import { speechText } from "./telegram-speech-text.js";
 import { queueVoiceReply, type VoiceReplyTask } from "./telegram-voice-reply.js";
 import { collectResponse, unary, type ConnectWorker } from "./worker-client.js";
 import type { TelegramUI } from "./telegram-ui.js";
+import type { BrowserService } from "./browser-service.js";
 
 export type ReplyInput = { reference: MessageReference; target: ScheduledWorkTarget; voiceResponse?: boolean };
 type ReplyCheckpoint =
@@ -24,7 +26,7 @@ type ReplyCheckpoint =
 const replyTaskName = "tandoor.telegram-reply";
 const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 
-export function createTelegramStopTask(ui: TelegramUI, connectWorker: ConnectWorker) {
+export function createTelegramStopTask(ui: TelegramUI, connectWorker: ConnectWorker, browser?: BrowserService) {
   return defineTask<ReplyInput & { statusMessageId?: number }, { phase: "cancel"; attempt: number }, null>({
     name: "tandoor.telegram-reply-stop", version: 1,
     initial: () => ({ phase: "cancel", attempt: 0 }),
@@ -36,6 +38,7 @@ export function createTelegramStopTask(ui: TelegramUI, connectWorker: ConnectWor
           ? discardTelegramStatus(ui, target, statusMessageId, runtime.signal) : undefined;
         let retry = false;
         try {
+          await browser?.cancel(target.scope.id, reference.requestId);
           const worker = await connectWorker(target.scope);
           await unary(worker, "cancelMessage", reference, { signal: runtime.signal, timeoutMs: 15_000 });
         } catch (error) {
@@ -61,8 +64,15 @@ export function createTelegramStopTask(ui: TelegramUI, connectWorker: ConnectWor
 
 export function createTelegramReplyTask(
   ui: TelegramUI, connectWorker: ConnectWorker, deliveryTask: ResponseDeliveryTask,
-  stopTask: ReturnType<typeof createTelegramStopTask>, useNativeStop: boolean, voiceReplyTask?: VoiceReplyTask,
+  stopTask: ReturnType<typeof createTelegramStopTask>, useNativeStop: boolean,
+  retryHasPrompt: (owner: string, task: string) => Promise<boolean>, voiceReplyTask?: VoiceReplyTask,
+  browser?: BrowserService,
 ) {
+  async function hasSignInPrompt({ target, reference }: ReplyInput): Promise<boolean> {
+    return browser?.hasPrompt(target.scope.id, reference.requestId) ||
+      await retryHasPrompt(target.scope.id, reference.requestId);
+  }
+
   return defineTask<ReplyInput, ReplyCheckpoint, null>({
     name: replyTaskName, version: 1,
     initial: () => ({ phase: "prepare" }),
@@ -74,7 +84,8 @@ export function createTelegramReplyTask(
           return;
         }
         // The durable reply task ID is also the draft ID, so Stop can be routed after a restart.
-        const progress = await startTelegramProgress(ui, identity.chatId, id, runtime.signal, useNativeStop);
+        const progress = await hasSignInPrompt(input)
+          ? undefined : await startTelegramProgress(ui, identity.chatId, id, runtime.signal, useNativeStop);
         await runtime.commit(() => ({
           status: "running", checkpoint: { phase: "watch", ...progress },
         }), context);
@@ -88,21 +99,34 @@ export function createTelegramReplyTask(
           await runtime.commit(() => completed, context);
           return;
         }
-        const presenter = statusMessageId !== undefined || draftFormat !== undefined
-          ? new TelegramResponsePresenter(ui, identity, id, state.checkpoint, runtime.signal)
-          : undefined;
-        let response;
-        presenter?.start();
-        try {
-          const worker = await connectWorker(target.scope);
-          ({ response } = await collectResponse(worker, reference, runtime.signal, (text) => presenter?.update(text)));
-        } catch (error) {
-          runtime.signal.throwIfAborted();
-          runtime.report(error);
-          await runtime.sleepUntil(runtime.now() + 5_000, state.checkpoint, context);
+        let response: AgentResponse | undefined;
+        if (!await hasSignInPrompt(input)) {
+          const presenter = statusMessageId !== undefined || draftFormat !== undefined
+            ? new TelegramResponsePresenter(ui, identity, id, state.checkpoint, runtime.signal,
+              () => !browser?.hasPrompt(target.scope.id, reference.requestId))
+            : undefined;
+          presenter?.start();
+          try {
+            const worker = await connectWorker(target.scope);
+            ({ response } = await collectResponse(worker, reference, runtime.signal, (text) => presenter?.update(text)));
+          } catch (error) {
+            runtime.signal.throwIfAborted();
+            if (!await hasSignInPrompt(input)) {
+              runtime.report(error);
+              await runtime.sleepUntil(runtime.now() + 5_000, state.checkpoint, context);
+              return;
+            }
+          } finally {
+            await presenter?.stop();
+          }
+          if (response && await hasSignInPrompt(input)) response = undefined;
+        }
+        await browser?.finish(target.scope.id, reference.requestId).catch(() => undefined);
+        // A confirmed prompt is the reply, even if observation of the worker failed.
+        if (!response) {
+          await discardTelegramStatus(ui, target, statusMessageId, runtime.signal);
+          await runtime.commit(() => completed, context);
           return;
-        } finally {
-          await presenter?.stop();
         }
         const delivery = {
           target, deliveryId: reference.requestId, response,
