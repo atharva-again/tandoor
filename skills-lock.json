@@ -1,0 +1,33 @@
+{
+  "skills": {
+    "create-agent-site-skill": {
+      "commit": "0c6cabbb25860c2a90fce3fda0587d21e5ca5e66",
+      "computedHash": "2d1c9fc53240adbaf42f9892f499d7d24924b9c128f14627ee5b0eb19c0a993d",
+      "skillPath": "plugins/kernel-cli/skills/create-agent-site-skill/SKILL.md",
+      "source": "kernel/skills",
+      "sourceType": "github"
+    },
+    "debug-browser-session": {
+      "commit": "0c6cabbb25860c2a90fce3fda0587d21e5ca5e66",
+      "computedHash": "86e3dd39f88cb46346944639313f56548fc274e3045e137557637b510074e0f6",
+      "skillPath": "plugins/kernel-cli/skills/debug-browser-session/SKILL.md",
+      "source": "kernel/skills",
+      "sourceType": "github"
+    },
+    "kernel-cli": {
+      "commit": "0c6cabbb25860c2a90fce3fda0587d21e5ca5e66",
+      "computedHash": "3d0714286f854d70ab5f27ab923036143adf5d09cda7c7a75e52d6a4d3b8722c",
+      "skillPath": "plugins/kernel-cli/skills/kernel-cli/SKILL.md",
+      "source": "kernel/skills",
+      "sourceType": "github"
+    },
+    "kernel-typescript-sdk": {
+      "commit": "0c6cabbb25860c2a90fce3fda0587d21e5ca5e66",
+      "computedHash": "e093e35f0c06343e7061f28c41bf8e6b8189e3a4c2e0e71507afe719ab27042a",
+      "skillPath": "plugins/kernel-sdks/skills/kernel-typescript-sdk/SKILL.md",
+      "source": "kernel/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
