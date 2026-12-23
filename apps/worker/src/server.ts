@@ -5,6 +5,8 @@ import type { AgentEvent, WorkerHandlers } from "@tandoor/protocol";
 import type { WorkerConfig } from "./config.js";
 import { DurableWorkerRuntime } from "./runtime.js";
 import { InvalidAgentMessage } from "./conversation/messages.js";
+import { ConversationIndexError } from "./conversation/conversation-index.js";
+import { IncompleteInstructionBlock } from "./conversation/instructions.js";
 import { parseMcpLoginIntent } from "@tandoor/shared/integration-connect";
 
 function hasValidToken(metadata: grpc.Metadata, expected: string): boolean {
@@ -231,6 +233,11 @@ export async function startWorkerServer(config: WorkerConfig): Promise<{
       try {
         callback(null, await runtime.messages.admit(message, onlyIfIdle));
       } catch (error) {
+        // Persisted data needs repair; don't retry or include raw JSON parser output in the RPC.
+        if (error instanceof ConversationIndexError || error instanceof IncompleteInstructionBlock) {
+          callback({ code: grpc.status.FAILED_PRECONDITION, message: error.message });
+          return;
+        }
         callback({
           code: error instanceof InvalidAgentMessage ? grpc.status.INVALID_ARGUMENT : grpc.status.INTERNAL,
           message: safeErrorDetail(error),

@@ -261,6 +261,35 @@ compaction, and schedule pause/resume controls still need work. Web access is
 limited to public search and extraction; interactive browser access is still
 deferred. `pi-fff` and `pi-apply-patch` are not part of the runtime.
 
+## Conversation Index Recovery
+
+If Telegram asks for conversation repair, check `podman logs <worker>` and
+the gateway logs for the failed admission (`FAILED_PRECONDITION`). An invalid
+index, a missing referenced conversation, or an incomplete instruction block
+stops that message. Temporary I/O errors are retried; check permissions,
+mounts and disk space before changing any data.
+
+1. Stop the gateway so it cannot restart the affected worker. Use `podman
+   inspect <worker>` to identify the host directory mounted at `/tandoor`
+   (`$TANDOOR_DATA_DIR/scopes/<scope-slug>`), then stop the worker.
+2. Make a private backup of the **entire** scope directory, including
+   `conversations.sqlite`, its WAL and journal files if present, and
+   `conversation-index.json` if present. Inspect a copy, not the live database.
+3. Check the Pi Durable `tandoor.telegram-conversation-index` document for
+   `telegram:user:<id>:chat:<id>` first. Only when that document is absent
+   does the worker consult the legacy JSON file. Its `conversations` object
+   maps keys to positive safe integer IDs. A missing file or key allows new
+   history to be created. **Never delete a mapping or file to clear an error.**
+4. For malformed legacy JSON, restore the file from a known-good backup or
+   repair the entry using an ID verified against that user's history. For a
+   corrupt durable mapping or missing conversation, verify the mapping and
+   history together using Pi Durable on the copy. Restore a consistent database
+   backup if necessary, accounting for any newer messages first. Editing the
+   JSON cannot override a durable mapping. If the intended history cannot be
+   verified, keep the backup and escalate rather than guessing an ID.
+5. Restart the gateway and ask the user to resend the failed message. Verify
+   the original history opens and the error no longer appears.
+
 ## Configuration
 
 Set:

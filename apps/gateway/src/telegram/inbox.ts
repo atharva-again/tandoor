@@ -296,6 +296,7 @@ export function createTelegramAdmissionTask(
         if (pending?.kind !== "ready") throw new Error("The durable Telegram input is not ready for admission.");
 
         let failureMessage: string | undefined;
+        let admitting = false;
         try {
           const worker = await connectWorker(target.scope);
           const timeZone = (await runtime.snapshot(ScheduleTimeZone, scheduledWorkOwnerKey(target), context))?.timeZone;
@@ -303,6 +304,7 @@ export function createTelegramAdmissionTask(
             ...pending.message, attachments: pending.message.attachments.map(restoreAttachment),
             ...(timeZone ? { timeZone } : {}),
           };
+          admitting = true;
           const receipt = await unary(
             worker, "admitMessage", { message, onlyIfIdle: false }, { signal: runtime.signal, timeoutMs: 17 * 60_000 },
           );
@@ -315,6 +317,8 @@ export function createTelegramAdmissionTask(
             failureMessage = "Tandoor is busy. Please try again shortly.";
           } else if (status === grpcStatus.INVALID_ARGUMENT) {
             failureMessage = "Tandoor couldn't process this message. Please try again or send it as text.";
+          } else if (admitting && status === grpcStatus.FAILED_PRECONDITION) {
+            failureMessage = "Tandoor couldn't open your conversation history. Ask the administrator to check the worker logs and repair the conversation data, then resend this message.";
           } else {
             const { attempt } = state.checkpoint;
             await runtime.sleepUntil(runtime.now() + Math.min(60_000, 2_000 * 2 ** attempt), {
