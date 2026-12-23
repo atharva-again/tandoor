@@ -1,3 +1,4 @@
+import { isRecord } from "./validation.js";
 import {
   mcpNamespace,
   validateMcpServerConfig,
@@ -103,9 +104,6 @@ export function parseMcpServerConfigs(raw: string | undefined): Map<string, Vali
   return servers;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isLoopbackHost(hostname: string): boolean {
   return hostname === "localhost" ||

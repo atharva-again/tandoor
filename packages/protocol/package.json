@@ -1,0 +1,21 @@
+{
+  "name": "@tandoor/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "tandoor-source": "./src/index.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./worker.proto": "./proto/tandoor/v1/worker.proto"
+  },
+  "scripts": {
+    "generate": "proto-loader-gen-types --grpcLib=@grpc/grpc-js --longs=Number --enums=String --defaults --oneofs --importFileExtension=.js --outDir=generated proto/tandoor/v1/worker.proto",
+    "compile": "pnpm run generate && tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1"
+  }
+}

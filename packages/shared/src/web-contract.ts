@@ -1,3 +1,6 @@
+import { isRecord } from "./validation.js";
+
+export const WEB_SERVICE = "context_web";
 export const WEB_LIMITS = {
   queryLength: 500,
   fetchUrlLength: 2_048,
@@ -37,10 +40,6 @@ export interface WebFetchResponse {
   content:
     | { success: true; markdown: string; truncated: boolean }
     | { success: false; code: string; message: string };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isWebSearchResult(value: unknown): value is WebSearchResult {

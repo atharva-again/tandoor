@@ -3,15 +3,27 @@
 Tandoor is a Telegram-first, general-purpose agent built on Pi Durable. This is
 a fresh application; it does not run inside the Pi checkout.
 
-## Repository layout
+## Repository Layout
 
-- `packages/gateway` contains the Telegram gateway and worker orchestration.
-- `packages/worker` contains the Pi Durable runtime and worker tools.
-- `packages/shared` contains code used by both processes.
-- `packages/protocol` contains the gRPC service definition.
+- `apps/gateway` runs Telegram delivery, scheduling and worker orchestration.
+- `apps/worker` runs the per-user Pi Durable runtime and tools.
+- `apps/stt` and `apps/tts` are the Python speech services.
+- `apps/marketing-site` is the Astro site.
+- `packages/shared` contains shared TypeScript contracts and utilities.
+- `packages/protocol` owns the gRPC schema, generated types and transport helpers.
+- `packages/brand` provides shared assets and styles.
+- `packages/voice` provides the Python HTTP and job helpers for both speech services.
+- `docs/` contains design notes and research.
 
-The root package manages shared TypeScript tooling and scripts for the gateway
-and worker.
+Apps consume packages, not other apps. Packages never import from apps. Use
+`@tandoor/*` workspace imports across TypeScript project boundaries and relative
+imports within a project. Declare runtime dependencies in the consuming project.
+
+Run `pnpm install --frozen-lockfile` and `pnpm check` from the repository root.
+`pnpm run build:gateway` and `pnpm run build:worker` generate the protocol and
+compile each app and its dependencies into their own `dist/` directories.
+`pnpm run dev` loads workspace sources directly. Build containers with the
+repository root as the build context.
 
 ## Architecture
 
@@ -74,11 +86,9 @@ The existing OpenAI Codex subscription credential is shared by all isolated
 workers; users are never asked to sign in. All conversations use the fixed
 `openai-codex/gpt-6-luna` model with high
 thinking. Provider, model, scoped-model, and thinking selection commands are
-not available. While the agent is working, one **Thinking…** message streams
-the response and shows a red **Stop** button underneath. The finished response
-uses Telegram rich Markdown. Set `TANDOOR_TELEGRAM_NATIVE_STOP=1` to use a
-Telegram draft with the client-controlled Stop button instead; if Telegram
-rejects drafts, Tandoor uses the editable message.
+not available. Tandoor sends Telegram's typing action and starts a native draft
+with Stop enabled. It stops refreshing the typing action at the first visible reply text.
+The finished response uses Telegram rich Markdown.
 `/session` also uses rich Markdown formatting. OpenAI sign-in uses a browser flow.
 If sign in redirects to an error page, paste the full URL into the private bot
 chat. Tandoor deletes that reply after forwarding it.
@@ -249,6 +259,35 @@ compaction, and schedule pause/resume controls still need work. Web access is
 limited to public search and extraction; interactive browser access is still
 deferred. `pi-fff` and `pi-apply-patch` are not part of the runtime.
 
+## Conversation Index Recovery
+
+If Telegram asks for conversation repair, check `podman logs <worker>` and
+the gateway logs for the failed admission (`FAILED_PRECONDITION`). An invalid
+index, a missing referenced conversation, or an incomplete instruction block
+stops that message. Temporary I/O errors are retried; check permissions,
+mounts and disk space before changing any data.
+
+1. Stop the gateway so it cannot restart the affected worker. Use `podman
+   inspect <worker>` to identify the host directory mounted at `/tandoor`
+   (`$TANDOOR_DATA_DIR/scopes/<scope-slug>`), then stop the worker.
+2. Make a private backup of the **entire** scope directory, including
+   `conversations.sqlite`, its WAL and journal files if present, and
+   `conversation-index.json` if present. Inspect a copy, not the live database.
+3. Check the Pi Durable `tandoor.telegram-conversation-index` document for
+   `telegram:user:<id>:chat:<id>` first. Only when that document is absent
+   does the worker consult the legacy JSON file. Its `conversations` object
+   maps keys to positive safe integer IDs. A missing file or key allows new
+   history to be created. **Never delete a mapping or file to clear an error.**
+4. For malformed legacy JSON, restore the file from a known-good backup or
+   repair the entry using an ID verified against that user's history. For a
+   corrupt durable mapping or missing conversation, verify the mapping and
+   history together using Pi Durable on the copy. Restore a consistent database
+   backup if necessary, accounting for any newer messages first. Editing the
+   JSON cannot override a durable mapping. If the intended history cannot be
+   verified, keep the backup and escalate rather than guessing an ID.
+5. Restart the gateway and ask the user to resend the failed message. Verify
+   the original history opens and the error no longer appears.
+
 ## Configuration
 
 Set:
@@ -395,9 +434,9 @@ is unset by default; it does not override the MCP request timeout.
 Build the worker, STT, and TTS images, then start the gateway:
 
 ```sh
-podman build -t localhost/tandoor-worker:dev -f Containerfile .
-podman build -t localhost/tandoor-stt:dev -f Containerfile.stt .
-podman build -t localhost/tandoor-tts-sarvam:dev -f Containerfile.tts .
+podman build -t localhost/tandoor-worker:dev -f apps/worker/Containerfile .
+podman build -t localhost/tandoor-stt:dev -f apps/stt/Containerfile .
+podman build -t localhost/tandoor-tts-sarvam:dev -f apps/tts/Containerfile .
 pnpm run dev
 ```
 

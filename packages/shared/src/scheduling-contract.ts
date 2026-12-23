@@ -1,6 +1,26 @@
-import { isRecord } from "./schedule-model.js";
+import { isRecord } from "./validation.js";
 
+export const SCHEDULING_SERVICE = "tandoor_scheduling";
 export const SCHEDULED_REQUEST_PREFIX = "tandoor-scheduled:";
+export const MAX_SCHEDULE_PROMPT_LENGTH = 8_000;
+
+export type ScheduleDeliveryPolicy = "every_run" | "only_on_news";
+export type ScheduleInitialMatch = "report" | "baseline";
+export type WatchOptions = { initialMatch?: ScheduleInitialMatch; stopAfterMatch?: boolean };
+
+export interface ScheduleArgs extends WatchOptions {
+  name?: string;
+  prompt: string;
+  deliveryPolicy?: ScheduleDeliveryPolicy;
+  type: "once" | "interval" | "daily" | "cron";
+  delayMinutes?: number;
+  runAt?: string;
+  intervalMinutes?: number;
+  durationMinutes?: number;
+  timeOfDay?: string;
+  timeZone?: string;
+  cron?: string;
+}
 
 const scheduleOperations = ["create", "list", "cancel", "pause", "resume", "set_timezone", "set_delivery"] as const;
 export type ScheduleOperation = (typeof scheduleOperations)[number];

@@ -1,0 +1,33 @@
+{
+  "name": "@tandoor/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "compile": "tsc -p tsconfig.json && cp src/browser/browser-app.css dist/browser/browser-app.css"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-mcp": "1.7.0",
+    "@grpc/grpc-js": "^1.14.7",
+    "@onkernel/managed-auth-react": "^0.6.0",
+    "@onkernel/sdk": "^0.162.0",
+    "@tandoor/brand": "workspace:*",
+    "@tandoor/protocol": "workspace:*",
+    "@tandoor/shared": "workspace:*",
+    "abort-controller": "3.0.0",
+    "context.dev": "3.30.0",
+    "entities": "4.5.0",
+    "esbuild": "^0.28.2",
+    "grammy": "^1.46.0",
+    "marked": "18.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0"
+  }
+}

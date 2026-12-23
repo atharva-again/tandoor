@@ -1,4 +1,4 @@
-import type { TelegramAttachment } from "./grpc.js";
+import type { TelegramAttachment } from "@tandoor/protocol";
 
 export const RESPONSE_LIMITS = {
   fileBytes: 50 * 1024 * 1024,
