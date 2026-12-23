@@ -1,19 +1,16 @@
 {
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
-    "lib": ["ES2022"],
     "rootDir": ".",
-    "outDir": "dist",
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true,
-    "skipLibCheck": true,
-    "types": ["node"]
+    "noEmit": true,
+    "customConditions": [
+      "tandoor-source"
+    ]
   },
-  "include": ["packages/**/*.ts"],
-  "exclude": ["packages/marketing-site"]
+  "include": [
+    "apps/gateway/src/**/*.ts",
+    "apps/worker/src/**/*.ts",
+    "packages/*/src/**/*.ts",
+    "packages/protocol/generated/**/*.ts"
+  ]
 }

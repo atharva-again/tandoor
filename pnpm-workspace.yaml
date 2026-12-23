@@ -1,7 +1,7 @@
 packages:
   - .
-  - packages/brand
-  - packages/marketing-site
+  - apps/*
+  - packages/*
 
 allowBuilds:
   '@google/genai': true

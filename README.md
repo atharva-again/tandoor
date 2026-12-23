@@ -3,15 +3,27 @@
 Tandoor is a Telegram-first, general-purpose agent built on Pi Durable. This is
 a fresh application; it does not run inside the Pi checkout.
 
-## Repository layout
+## Repository Layout
 
-- `packages/gateway` contains the Telegram gateway and worker orchestration.
-- `packages/worker` contains the Pi Durable runtime and worker tools.
-- `packages/shared` contains code used by both processes.
-- `packages/protocol` contains the gRPC service definition.
+- `apps/gateway` runs Telegram delivery, scheduling and worker orchestration.
+- `apps/worker` runs the per-user Pi Durable runtime and tools.
+- `apps/stt` and `apps/tts` are the Python speech services.
+- `apps/marketing-site` is the Astro site.
+- `packages/shared` contains shared TypeScript contracts and utilities.
+- `packages/protocol` owns the gRPC schema, generated types and transport helpers.
+- `packages/brand` provides shared assets and styles.
+- `packages/voice` provides the Python HTTP and job helpers for both speech services.
+- `docs/` contains design notes and research.
 
-The root package manages shared TypeScript tooling and scripts for the gateway
-and worker.
+Apps consume packages, not other apps. Packages never import from apps. Use
+`@tandoor/*` workspace imports across TypeScript project boundaries and relative
+imports within a project. Declare runtime dependencies in the consuming project.
+
+Run `pnpm install --frozen-lockfile` and `pnpm check` from the repository root.
+`pnpm run build:gateway` and `pnpm run build:worker` generate the protocol and
+compile each app and its dependencies into their own `dist/` directories.
+`pnpm run dev` loads workspace sources directly. Build containers with the
+repository root as the build context.
 
 ## Architecture
 
@@ -395,9 +407,9 @@ is unset by default; it does not override the MCP request timeout.
 Build the worker, STT, and TTS images, then start the gateway:
 
 ```sh
-podman build -t localhost/tandoor-worker:dev -f Containerfile .
-podman build -t localhost/tandoor-stt:dev -f Containerfile.stt .
-podman build -t localhost/tandoor-tts-sarvam:dev -f Containerfile.tts .
+podman build -t localhost/tandoor-worker:dev -f apps/worker/Containerfile .
+podman build -t localhost/tandoor-stt:dev -f apps/stt/Containerfile .
+podman build -t localhost/tandoor-tts-sarvam:dev -f apps/tts/Containerfile .
 pnpm run dev
 ```
 

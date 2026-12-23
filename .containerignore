@@ -1,0 +1,10 @@
+.git
+**/node_modules
+**/dist
+**/.astro
+**/.venv
+**/__pycache__
+**/.env*
+packages/protocol/generated
+.tandoor
+.pi

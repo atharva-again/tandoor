@@ -9,47 +9,22 @@
   },
   "scripts": {
     "build": "pnpm --filter @tandoor/marketing-site build",
-    "dev": "tsx packages/gateway/src/main.ts",
-    "check": "pnpm run typecheck",
+    "dev": "tsx --conditions=tandoor-source apps/gateway/src/main.ts",
+    "check": "pnpm -r --filter @tandoor/worker... --filter @tandoor/gateway... run compile && tsc -p tsconfig.json && pnpm run site:check",
     "brand:icons": "pnpm --filter @tandoor/brand icons",
     "brand:og": "pnpm --filter @tandoor/brand og",
     "site:dev": "pnpm --filter @tandoor/marketing-site dev",
     "site:check": "pnpm --filter @tandoor/marketing-site check",
     "site:build": "pnpm --filter @tandoor/marketing-site build",
     "site:preview": "pnpm --filter @tandoor/marketing-site preview",
-    "protocol:generate": "proto-loader-gen-types --grpcLib=@grpc/grpc-js --longs=Number --enums=String --defaults --oneofs --importFileExtension=.js --outDir=packages/protocol/generated packages/protocol/proto/tandoor/v1/worker.proto",
-    "typecheck": "pnpm run protocol:generate && tsc --noEmit -p tsconfig.json && pnpm run site:check"
+    "protocol:generate": "pnpm --filter @tandoor/protocol generate",
+    "typecheck": "pnpm run protocol:generate && tsc -p tsconfig.json && pnpm run site:check",
+    "build:worker": "pnpm -r --filter @tandoor/worker... run compile",
+    "build:gateway": "pnpm -r --filter @tandoor/gateway... run compile"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
-    "@types/proper-lockfile": "4.1.4",
-    "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
-  },
-  "dependencies": {
-    "@earendil-works/chord": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-codemode": "1.7.0",
-    "@earendil-works/pi-durable": "1.7.0",
-    "@earendil-works/pi-mcp": "1.7.0",
-    "@earendil-works/pi-schema": "1.7.0",
-    "@grpc/grpc-js": "^1.14.7",
-    "@grpc/proto-loader": "^0.8.1",
-    "@onkernel/managed-auth-react": "^0.6.0",
-    "@onkernel/sdk": "^0.162.0",
-    "@tandoor/brand": "workspace:*",
-    "abort-controller": "3.0.0",
-    "context.dev": "3.30.0",
-    "croner": "^10.0.1",
-    "entities": "4.5.0",
-    "esbuild": "^0.28.2",
-    "grammy": "^1.46.0",
-    "marked": "18.3.0",
-    "playwright-core": "1.66.0",
-    "proper-lockfile": "^4.1.2",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
   }
 }

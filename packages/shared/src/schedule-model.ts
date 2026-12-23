@@ -3,13 +3,11 @@ import { Cron } from "croner";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { WorkerScope } from "./scope.js";
 import { isAgentResponse, type AgentResponse } from "./agent-response.js";
+import { isRecord } from "./validation.js";
+import { MAX_SCHEDULE_PROMPT_LENGTH, type ScheduleArgs, type ScheduleDeliveryPolicy, type WatchOptions } from "./scheduling-contract.js";
 
-export const MAX_SCHEDULE_PROMPT_LENGTH = 8_000;
-export type ScheduleDeliveryPolicy = "every_run" | "only_on_news";
 export const isScheduleDeliveryPolicy = (value: unknown): value is ScheduleDeliveryPolicy =>
   value === "every_run" || value === "only_on_news";
-export type ScheduleInitialMatch = "report" | "baseline";
-export type WatchOptions = { initialMatch?: ScheduleInitialMatch; stopAfterMatch?: boolean };
 export type WatchDelivery = { keys: string[]; stopAfterMatch?: boolean; failureAlert?: boolean };
 
 type RecurringDuration =
@@ -104,20 +102,6 @@ export interface ScheduledTaskStateView {
   checkpoint?: ScheduledWorkCheckpoint;
 }
 
-export interface ScheduleArgs extends WatchOptions {
-  name?: string;
-  prompt: string;
-  deliveryPolicy?: ScheduleDeliveryPolicy;
-  type: "once" | "interval" | "daily" | "cron";
-  delayMinutes?: number;
-  runAt?: string;
-  intervalMinutes?: number;
-  durationMinutes?: number;
-  timeOfDay?: string;
-  timeZone?: string;
-  cron?: string;
-}
-
 export function isScheduleArgs(value: unknown): value is ScheduleArgs {
   return (
     isRecord(value) &&
@@ -143,10 +127,6 @@ export function isScheduleArgs(value: unknown): value is ScheduleArgs {
     (value.timeZone === undefined || (typeof value.timeZone === "string" && value.timeZone.length <= 100)) &&
     (value.cron === undefined || (typeof value.cron === "string" && value.cron.length <= 100))
   );
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function validWatchOptions(value: Record<string, unknown>): boolean {

@@ -1,0 +1,46 @@
+FROM golang:1.27-bookworm AS gog-build
+ARG GOG_COMMIT=6f910fffac0a359c30430b71a1037f2ccf07453a
+RUN GOTOOLCHAIN=auto go install github.com/openclaw/gogcli/cmd/gog@${GOG_COMMIT}
+
+FROM node:24-bookworm-slim AS workspace
+WORKDIR /app
+ENV PNPM_VERSION=12.18.0
+ENV PNPM_HOME=/root/.local/share/pnpm
+ENV PATH=${PNPM_HOME}/bin:${PATH}
+ENV SHELL=/bin/bash
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://get.pnpm.io/install.sh | sh -
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/worker/package.json ./apps/worker/
+COPY packages/protocol/package.json ./packages/protocol/
+COPY packages/shared/package.json ./packages/shared/
+
+FROM workspace AS build
+RUN pnpm install --frozen-lockfile
+COPY tsconfig.base.json ./
+COPY apps/worker ./apps/worker
+COPY packages/protocol ./packages/protocol
+COPY packages/shared ./packages/shared
+RUN pnpm run build:worker
+
+FROM workspace AS production-deps
+RUN pnpm install --prod --frozen-lockfile
+
+FROM node:24-bookworm-slim AS worker
+ENV NODE_ENV=production
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=production-deps /app/ ./
+COPY --from=build /app/apps/worker/dist ./apps/worker/dist
+COPY --from=build /app/packages/shared/dist ./packages/shared/dist
+COPY --from=build /app/packages/protocol/dist ./packages/protocol/dist
+COPY --from=build /app/packages/protocol/proto ./packages/protocol/proto
+COPY --from=gog-build /go/bin/gog /usr/local/bin/gog
+RUN mkdir -p /tandoor && chown node:node /tandoor
+USER node
+EXPOSE 50051
+CMD ["node", "apps/worker/dist/main.js"]
