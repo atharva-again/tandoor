@@ -14,6 +14,7 @@ import type { BrowserApp } from "../browser/browser-app.js";
 
 const TANDOOR_LOGO_PATH = "/assets/tandoor-logo.png";
 const TANDOOR_SAD_LOGO_PATH = "/assets/tandoor-logo-sad-v2.png";
+const GOOGLE_PARTNER_LOGO = "google-logo.svg";
 const MCP_PARTNER_LOGOS = {
   metakip: "metakip-logo.svg",
   github: "github-logo.svg",
@@ -50,7 +51,7 @@ const OAUTH_ROUTES = new Map<string, OAuthRequestRoute>([
   [TANDOOR_LOGO_PATH, { kind: "asset", asset: brandAsset("tandoor-logo.png"), contentType: "image/png" }],
   [TANDOOR_SAD_LOGO_PATH, { kind: "asset", asset: brandAsset("tandoor-logo-sad.png"), contentType: "image/png", cacheControl: "no-store" }],
 ]);
-for (const filename of Object.values(MCP_PARTNER_LOGOS)) {
+for (const filename of [GOOGLE_PARTNER_LOGO, ...Object.values(MCP_PARTNER_LOGOS)]) {
   OAUTH_ROUTES.set(`/assets/${filename}`, { kind: "asset", asset: brandAsset(filename), contentType: "image/svg+xml" });
 }
 
@@ -417,7 +418,10 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
               message: "Tandoor wasn’t able to finish connecting your Google account.",
               next: "Return to Telegram and start again.",
             };
-    this.sendOAuthCompletePage(response, state);
+    this.sendOAuthCompletePage(response, {
+      ...state,
+      partner: { name: "Google", logo: `/assets/${GOOGLE_PARTNER_LOGO}` },
+    });
   }
 
   private sendOAuthCompletePage(
@@ -425,7 +429,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     state: {
       title: string | null;
       failed: boolean;
-      partner?: { name: (typeof MCP_SIGN_IN_NAMES)[McpSignInService]; logo: string };
+      partner?: { name: "Google" | (typeof MCP_SIGN_IN_NAMES)[McpSignInService]; logo: string };
       message: string;
       next: string;
     },
