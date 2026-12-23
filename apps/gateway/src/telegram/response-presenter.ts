@@ -1,133 +1,100 @@
-import { GrammyError } from "grammy";
-import type { InlineKeyboardMarkup } from "grammy/types";
-import type { TelegramMessageIdentity } from "@tandoor/shared/scope";
+import { HttpError } from "grammy";
 import { previewText, splitTelegramText } from "./message-formatting.js";
 import type { TelegramUI } from "./ui.js";
-import { formatRejected, telegramBadRequest, withTelegramDeadline } from "./send-policy.js";
+import { withTelegramDeadline } from "./send-policy.js";
 
-const thinkingText = "Thinking…";
-const nativeStop = { can_stop: true };
-export const fallbackStopCallback = /^td-stop:([1-9][0-9]*)$/;
-
-function fallbackStopMarkup(draftId: number): InlineKeyboardMarkup {
-  return { inline_keyboard: [[{ text: "Stop", style: "danger", callback_data: `td-stop:${draftId}` }]] };
+export function startTyping(ui: TelegramUI, chatId: number): () => void {
+  const controller = new AbortController();
+  const send = () => {
+    if (controller.signal.aborted) return;
+    // Typing is cosmetic. A failed action must never delay or retry the reply.
+    void withTelegramDeadline(
+      (deadline) => ui.bot.api.sendChatAction(chatId, "typing", {}, deadline), controller.signal, 3_000,
+    ).catch(() => undefined);
+  };
+  send();
+  const timer = setInterval(send, 4_000);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    controller.abort();
+  };
 }
 
-// These fields also appear in the persisted reply checkpoint.
-export type ProgressMode =
-  | { statusMessageId: number; draftFormat?: never }
-  | { statusMessageId?: never; draftFormat: "rich" | "plain" };
-
-function draftRejected(error: unknown): boolean {
-  // Do not create a second message when Telegram might already have accepted the draft.
-  return error instanceof GrammyError && [400, 404, 405, 501].includes(error.error_code);
-}
-
-export async function startTelegramProgress(
-  ui: TelegramUI, chatId: number, draftId: number, signal: AbortSignal, useNativeStop: boolean,
-): Promise<ProgressMode | undefined> {
-  const { api } = ui.bot;
-  if (useNativeStop) {
-    try {
-      await withTelegramDeadline((deadline) => api.sendRichMessageDraft(
-        chatId, draftId, { blocks: [{ type: "paragraph", text: thinkingText }] }, nativeStop, deadline,
-      ), signal);
-      return { draftFormat: "rich" };
-    } catch (error) {
-      signal.throwIfAborted();
-      if (!draftRejected(error)) return { draftFormat: "rich" };
-    }
-    try {
-      // Empty text is Telegram's native Thinking placeholder for plain drafts.
-      await withTelegramDeadline((deadline) => api.sendMessageDraft(chatId, draftId, "", nativeStop, deadline), signal);
-      return { draftFormat: "plain" };
-    } catch (error) {
-      signal.throwIfAborted();
-      if (!draftRejected(error)) return { draftFormat: "plain" };
-    }
-  }
-  const status = await withTelegramDeadline((deadline) => api.sendMessage(
-    chatId, thinkingText, { reply_markup: fallbackStopMarkup(draftId) }, deadline,
-  ), signal).catch(() => undefined);
-  if (status) return { statusMessageId: status.message_id };
-}
-
-/** Stream into one native draft or edit one fallback message, never both. */
 export class TelegramResponsePresenter {
-  private latest = thinkingText;
-  private timer: NodeJS.Timeout | undefined;
-  private heartbeat: NodeJS.Timeout | undefined;
+  private latest = "";
+  private timer?: NodeJS.Timeout;
+  private heartbeat?: NodeJS.Timeout;
+  private stopTyping?: () => void;
   private pending = Promise.resolve();
   private stopped = false;
 
   constructor(
     private readonly ui: TelegramUI,
-    private readonly identity: TelegramMessageIdentity,
+    private readonly chatId: number,
     private readonly draftId: number,
-    private readonly mode: ProgressMode,
     private readonly signal: AbortSignal,
     private readonly shouldPresent: () => boolean,
   ) {}
 
   start(): void {
-    this.scheduleFlush();
-    if (this.mode.draftFormat) {
-      // Telegram drafts expire after 30 seconds without an update.
-      this.heartbeat = setInterval(() => this.scheduleFlush(), 20_000);
-      this.heartbeat.unref?.();
-    }
+    this.stopTyping = startTyping(this.ui, this.chatId);
+    this.sendDraft(true);
+    this.heartbeat = setInterval(() => this.sendDraft(), 20_000);
+    this.heartbeat.unref();
   }
 
   update(text: string): void {
-    this.latest = splitTelegramText(previewText(text))[0] || thinkingText;
-    this.scheduleFlush();
-  }
-
-  private scheduleFlush(): void {
-    if (this.timer || this.stopped) return;
+    const preview = splitTelegramText(previewText(text))[0];
+    if (!preview || this.stopped) return;
+    const first = !this.latest;
+    this.latest = preview;
+    if (first) {
+      this.stopTyping?.();
+      delete this.stopTyping;
+      return this.sendDraft();
+    }
+    if (this.timer) return;
     this.timer = setTimeout(() => {
-      this.timer = undefined;
-      this.pending = this.pending.then(() => this.flush()).catch((error: unknown) => {
-        if (!this.signal.aborted) console.warn("Telegram progress update failed:", error instanceof Error ? error.message : error);
-      });
+      delete this.timer;
+      this.sendDraft();
     }, 800);
   }
 
-  private async flush(): Promise<void> {
-    if (this.stopped || !this.shouldPresent()) return;
-    const { chatId } = this.identity;
-    const { api } = this.ui.bot;
-    const latest = this.latest;
-    const mode = this.mode;
-    if (mode.statusMessageId !== undefined) {
-      await withTelegramDeadline((signal) => api.editMessageText(
-        chatId, mode.statusMessageId, latest, { reply_markup: fallbackStopMarkup(this.draftId) }, signal,
-      ), this.signal).catch(() => undefined);
-      return;
-    }
-    if (mode.draftFormat === "plain") {
-      await withTelegramDeadline((signal) => api.sendMessageDraft(
-        chatId, this.draftId, latest === thinkingText ? "" : latest, nativeStop, signal,
-      ), this.signal);
-      return;
-    }
-    try {
-      await withTelegramDeadline((signal) => api.sendRichMessageDraft(
-        chatId, this.draftId, { markdown: latest === thinkingText ? "**Thinking…**" : latest }, nativeStop, signal,
-      ), this.signal);
-    } catch (error) {
-      if (!telegramBadRequest(error, formatRejected)) throw error;
-      // A Markdown prefix may be temporarily incomplete while it streams.
-      await withTelegramDeadline((signal) => api.sendRichMessageDraft(
-        chatId, this.draftId, { blocks: [{ type: "paragraph", text: latest }] }, nativeStop, signal,
-      ), this.signal);
-    }
+  private sendDraft(initial = false): void {
+    this.pending = this.pending.then(async () => {
+      if (this.stopped || !this.shouldPresent()) return;
+      const { api } = this.ui.bot;
+      const text = this.latest;
+      // Empty text requests Telegram's native animation, not a literal ellipsis.
+      await withTelegramDeadline((signal) => text
+        ? api.sendRichMessageDraft(this.chatId, this.draftId,
+          { blocks: [{ type: "paragraph", text }] }, { can_stop: true }, signal)
+        : api.sendMessageDraft(this.chatId, this.draftId, "", { can_stop: true }, signal),
+      this.signal, 3_000);
+    }).catch((error: unknown) => {
+      // A failed preview must not prevent delivery of the final reply.
+      if (this.signal.aborted || this.stopped) return;
+      if (error instanceof HttpError) {
+        const cause = error.error;
+        // Fetch error messages may contain the bot token. Log only the error name and code.
+        console.warn("Telegram draft network failure:", cause instanceof Error ? cause.name : "unknown",
+          cause instanceof Error && "code" in cause ? cause.code : "");
+        if (initial && !this.latest) this.sendDraft();
+      } else {
+        console.warn("Telegram draft failed:", error instanceof Error ? error.message : error);
+      }
+    });
   }
 
-  async stop(): Promise<void> {
-    this.stopped = true;
-    if (this.timer) clearTimeout(this.timer);
-    if (this.heartbeat) clearInterval(this.heartbeat);
+  async stop(finalText?: string): Promise<void> {
+    // Short replies can complete without a single streaming update.
+    if (!this.latest && finalText) this.update(finalText);
+    this.stopped = !this.latest || !finalText;
+    this.stopTyping?.();
+    clearTimeout(this.timer);
+    clearInterval(this.heartbeat);
     await this.pending;
+    this.stopped = true;
   }
 }

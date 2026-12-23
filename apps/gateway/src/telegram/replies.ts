@@ -3,17 +3,16 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineTask, type DocumentReader, type TaskId } from "@earendil-works/pi-durable";
 import type { AgentResponse } from "@tandoor/shared/agent-response";
 import type { MessageReference } from "@tandoor/protocol";
-import { isRecord } from "@tandoor/shared/validation";
 import { isScheduledWorkTarget, type ScheduledWorkTarget } from "@tandoor/shared/schedule-model";
+import { isRecord } from "@tandoor/shared/validation";
 import type { TelegramMessageIdentity } from "@tandoor/shared/scope";
 import type { GatewayWorkStore } from "../gateway-work-store.js";
-import { callbackIdentity } from "./base.js";
 import { queueResponseDelivery, type ResponseDeliveryTask } from "./delivery-task.js";
 import { discardTelegramStatus } from "./delivery.js";
 import { telegramIdentityForTarget } from "./destination.js";
-import { fallbackStopCallback, startTelegramProgress, TelegramResponsePresenter, type ProgressMode } from "./response-presenter.js";
+import { TelegramResponsePresenter } from "./response-presenter.js";
 import { TelegramReceiptWriteFailed } from "./receipt.js";
-import { deliveryRetryDelay, withTelegramDeadline } from "./send-policy.js";
+import { deliveryRetryDelay } from "./send-policy.js";
 import { speechText } from "./speech-text.js";
 import { queueVoiceReply, type VoiceReplyTask } from "./voice-reply.js";
 import { collectResponse, unary, type ConnectWorker } from "../workers/worker-client.js";
@@ -23,7 +22,7 @@ import type { BrowserService } from "../browser/browser-service.js";
 export type ReplyInput = { reference: MessageReference; target: ScheduledWorkTarget; voiceResponse?: boolean };
 type ReplyCheckpoint =
   | { phase: "prepare" }
-  | ({ phase: "watch" } & (ProgressMode | { statusMessageId?: never; draftFormat?: never }))
+  | { phase: "watch"; statusMessageId?: number } // Only pre-native checkpoints have a status message.
   | { phase: "done"; deliveryTaskId: TaskId };
 const replyTaskName = "tandoor.telegram-reply";
 const completed = { status: "terminal", outcome: { status: "completed", result: null } } as const;
@@ -66,7 +65,7 @@ export function createTelegramStopTask(ui: TelegramUI, connectWorker: ConnectWor
 
 export function createTelegramReplyTask(
   ui: TelegramUI, connectWorker: ConnectWorker, deliveryTask: ResponseDeliveryTask,
-  stopTask: ReturnType<typeof createTelegramStopTask>, useNativeStop: boolean,
+  stopTask: ReturnType<typeof createTelegramStopTask>,
   voiceReplyTask?: VoiceReplyTask,
   browser?: BrowserService,
 ) {
@@ -79,23 +78,18 @@ export function createTelegramReplyTask(
     name: replyTaskName, version: 1,
     initial: () => ({ phase: "prepare" }),
     phases: {
-      prepare: async ({ input, id }, runtime, context) => {
+      prepare: async ({ input }, runtime, context) => {
         const identity = telegramIdentityForTarget(input.target);
         if (!ui.isAllowed(identity)) {
           await runtime.commit(() => completed, context);
           return;
         }
-        // The durable reply task ID is also the draft ID, so Stop can be routed after a restart.
-        const progress = await hasSignInPrompt(runtime, input)
-          ? undefined : await startTelegramProgress(ui, identity.chatId, id, runtime.signal, useNativeStop);
-        await runtime.commit(() => ({
-          status: "running", checkpoint: { phase: "watch", ...progress },
-        }), context);
+        await runtime.commit(() => ({ status: "running", checkpoint: { phase: "watch" } }), context);
       },
       watch: async ({ input, state, id }, runtime, context) => {
         const { target, reference } = input;
         const identity = telegramIdentityForTarget(target);
-        const { statusMessageId, draftFormat } = state.checkpoint;
+        const { statusMessageId } = state.checkpoint;
         if (!ui.isAllowed(identity)) {
           await discardTelegramStatus(ui, target, statusMessageId, runtime.signal);
           await runtime.commit(() => completed, context);
@@ -103,14 +97,12 @@ export function createTelegramReplyTask(
         }
         let response: AgentResponse | undefined;
         if (!await hasSignInPrompt(runtime, input)) {
-          const presenter = statusMessageId !== undefined || draftFormat !== undefined
-            ? new TelegramResponsePresenter(ui, identity, id, state.checkpoint, runtime.signal,
-              () => !browser?.hasPrompt(target.scope.id, reference.requestId))
-            : undefined;
-          presenter?.start();
+          const presenter = new TelegramResponsePresenter(ui, identity.chatId, id, runtime.signal,
+            () => !browser?.hasPrompt(target.scope.id, reference.requestId));
+          presenter.start();
           try {
             const worker = await connectWorker(target.scope);
-            ({ response } = await collectResponse(worker, reference, runtime.signal, (text) => presenter?.update(text)));
+            ({ response } = await collectResponse(worker, reference, runtime.signal, (text) => presenter.update(text)));
           } catch (error) {
             runtime.signal.throwIfAborted();
             if (!await hasSignInPrompt(runtime, input)) {
@@ -119,7 +111,7 @@ export function createTelegramReplyTask(
               return;
             }
           } finally {
-            await presenter?.stop();
+            await presenter.stop(response?.text);
           }
           if (response && await hasSignInPrompt(runtime, input)) response = undefined;
         }
@@ -198,10 +190,5 @@ export function registerTelegramGenerationStop(ui: TelegramUI, store: GatewayWor
     if (chat.type !== "private" || message_thread_id !== undefined) return;
     // Native Stop identifies the private chat, not a separate sender.
     await stop({ chatId: chat.id, senderId: chat.id, chatType: "private" }, draft_id);
-  });
-  ui.bot.callbackQuery(fallbackStopCallback, async (ctx) => {
-    const callback = callbackIdentity(ctx);
-    if (callback) await stop(callback.identity, Number(ctx.match[1]));
-    await withTelegramDeadline((signal) => ctx.answerCallbackQuery({}, signal)).catch(() => undefined);
   });
 }

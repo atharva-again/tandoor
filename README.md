@@ -86,11 +86,9 @@ The existing OpenAI Codex subscription credential is shared by all isolated
 workers; users are never asked to sign in. All conversations use the fixed
 `openai-codex/gpt-6-luna` model with high
 thinking. Provider, model, scoped-model, and thinking selection commands are
-not available. While the agent is working, one **Thinking…** message streams
-the response and shows a red **Stop** button underneath. The finished response
-uses Telegram rich Markdown. Set `TANDOOR_TELEGRAM_NATIVE_STOP=1` to use a
-Telegram draft with the client-controlled Stop button instead; if Telegram
-rejects drafts, Tandoor uses the editable message.
+not available. Tandoor sends Telegram's typing action and starts a native draft
+with Stop enabled. It stops refreshing the typing action at the first visible reply text.
+The finished response uses Telegram rich Markdown.
 `/session` also uses rich Markdown formatting. OpenAI sign-in uses a browser flow.
 If sign in redirects to an error page, paste the full URL into the private bot
 chat. Tandoor deletes that reply after forwarding it.

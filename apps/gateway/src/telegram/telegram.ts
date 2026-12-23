@@ -119,7 +119,7 @@ export class TelegramGateway {
     const scheduleTask = createScheduledWorkTask(scheduleAdapter, deliveryTask);
     const web = new ContextWebService(config.contextDevApiKey);
     const stopTask = createTelegramStopTask(ui, connectWorker, browser);
-    const replyTask = createTelegramReplyTask(ui, connectWorker, deliveryTask, stopTask, config.telegramNativeStop, newVoiceReplies, browser);
+    const replyTask = createTelegramReplyTask(ui, connectWorker, deliveryTask, stopTask, newVoiceReplies, browser);
     const transcriptionTask = createTelegramTranscriptionTask(
       ui, createVoiceTranscriber((scope) => workers.getVoiceConnection("stt", scope)),
     );
