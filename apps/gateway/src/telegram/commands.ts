@@ -10,6 +10,7 @@ import type { TelegramGoogleAuth } from "./google-auth.js";
 import type { TelegramSchedulingIntegration } from "./scheduling-integration.js";
 import type { TelegramMcpAuth } from "./mcp-auth.js";
 import type { BrowserService } from "../browser/browser-service.js";
+import { startCommandDraft, startTyping, type UpdateCommandDraft } from "./response-presenter.js";
 
 export const TELEGRAM_COMMANDS = [
   { command: "start", description: "Start Tandoor" },
@@ -56,24 +57,27 @@ export class TelegramCommands {
     const { ui, connectWorker, google, scheduling, mcpAuth } = this.options;
     const { name, args } = command;
     const key = conversationKey(identity);
-    const reply = (text: string) => ui.reply(ctx, identity, text);
+    let updateDraft: UpdateCommandDraft | undefined;
+    const reply = async (text: string) => {
+      await updateDraft?.(text);
+      await ui.reply(ctx, identity, text);
+    };
     const worker = () => connectWorker(workerScope(identity));
-    const runMcpTask = (
-      startingMessage: string,
-      task: (announceStarting: () => Promise<void>) => Promise<void>,
-    ) => {
-      void (async () => {
-        try {
-          await task(() =>
-            ui.bot.api.sendMessage(identity.chatId, startingMessage).then(() => undefined).catch(() => undefined),
-          );
-        } catch (error) {
-          await ui.bot.api.sendMessage(
-            identity.chatId,
-            `Tandoor: ${error instanceof Error ? error.message : "The MCP command failed."}`,
-          ).catch(() => undefined);
-        }
-      })();
+    const startDraft = async () => {
+      if (ctx.message) updateDraft = await startCommandDraft(ui, identity.chatId, ctx.message.message_id);
+    };
+    const runMcpTask = async (task: (start: () => Promise<void>) => Promise<void>) => {
+      let stopTyping: (() => void) | undefined;
+      try {
+        await task(async () => {
+          stopTyping = startTyping(ui, identity.chatId);
+          await startDraft();
+        });
+      } catch (error) {
+        await reply(`Tandoor: ${error instanceof Error ? error.message : "The MCP command failed."}`).catch(() => undefined);
+      } finally {
+        stopTyping?.();
+      }
     };
     const control = async (action: ConversationAction) => {
       const client = await worker();
@@ -81,18 +85,18 @@ export class TelegramCommands {
     };
     const loginMcp = (service: McpSignInService) => {
       const label = MCP_SIGN_IN_NAMES[service];
-      runMcpTask(`Starting ${label} sign-in…`, async (announce) => {
-        await announce();
-        if (await mcpAuth.begin(identity, service, "explicit") === "connected") {
-          await ui.bot.api.sendMessage(identity.chatId, `${label} is already connected.`);
+      void runMcpTask(async (start) => {
+        await start();
+        if (await mcpAuth.begin(identity, service, "explicit", updateDraft) === "connected") {
+          await reply(`${label} is already connected.`);
         }
       });
     };
     const logoutMcp = (service: McpSignInService) => {
       const label = MCP_SIGN_IN_NAMES[service];
-      runMcpTask(`Disconnecting ${label}…`, async (announce) => {
-        const { wasConnected, cancelledLogin } = await mcpAuth.logout(identity, service, announce);
-        await ui.bot.api.sendMessage(identity.chatId, wasConnected
+      void runMcpTask(async (start) => {
+        const { wasConnected, cancelledLogin } = await mcpAuth.logout(identity, service, start);
+        await reply(wasConnected
           ? MCP_DISCONNECT_MESSAGES[service]
           : cancelledLogin
             ? `${label} sign-in cancelled; it was not connected.`
@@ -106,23 +110,29 @@ export class TelegramCommands {
         const text = await scheduling.command(workerScope(identity), identity, args);
         for (const chunk of splitTelegramText(text)) await reply(chunk);
       },
-      browser_disconnect: async () => reply(this.options.browser
-        ? await this.options.browser.disconnect(String(identity.senderId), args)
-        : "Tandoor’s hosted browser is not configured."),
+      browser_disconnect: async () => {
+        if (!this.options.browser) return reply("Tandoor’s hosted browser is not configured.");
+        await startDraft();
+        await reply(await this.options.browser.disconnect(String(identity.senderId), args));
+      },
       login_google: async () => {
         if (!this.options.googleLoginEnabled) {
           await reply("Google sign in needs TANDOOR_GOOGLE_OAUTH_WEB_CLIENT_FILE configured. Restart Tandoor after setting it.");
         } else {
-          await google.beginGoogleLoginPrompt(identity, await worker());
+          await startDraft();
+          await google.beginGoogleLoginPrompt(identity, await worker(), undefined, updateDraft);
         }
       },
-      logout_google: async () => google.showGoogleLogoutAccounts(identity),
+      logout_google: async () => {
+        await startDraft();
+        await google.showGoogleLogoutAccounts(identity, undefined, updateDraft);
+      },
       login_metakip: () => loginMcp("metakip"),
       logout_metakip: () => logoutMcp("metakip"),
-      cancel_login_metakip: async () => {
-        runMcpTask("Cancelling Metakip sign-in…", async (announce) => {
-          const cancelled = await mcpAuth.cancel(identity, "metakip", announce);
-          await ui.bot.api.sendMessage(identity.chatId, cancelled === "cancelled"
+      cancel_login_metakip: () => {
+        void runMcpTask(async (start) => {
+          const cancelled = await mcpAuth.cancel(identity, "metakip", start);
+          await reply(cancelled === "cancelled"
             ? "Metakip sign-in cancelled."
             : "No Metakip sign-in is pending; it may already have completed.");
         });

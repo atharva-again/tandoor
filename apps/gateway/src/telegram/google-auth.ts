@@ -26,7 +26,8 @@ import type { TelegramUI } from "./ui.js";
 import { unary, type ConnectWorker } from "../workers/worker-client.js";
 import type { TelegramLoginCoordinator } from "./login-coordinator.js";
 import { publishSignInMessage, SignInMessageNotConfirmed, type TelegramSignInRecovery } from "./sign-in-recovery.js";
-import { classifyTelegramSendFailure } from "./send-policy.js";
+import { classifyTelegramSendFailure, withTelegramDeadline } from "./send-policy.js";
+import { startCommandDraft, startTyping, type UpdateCommandDraft } from "./response-presenter.js";
 
 interface ActiveGoogleLogin extends GoogleOAuthSession {
   flowId: string;
@@ -252,15 +253,18 @@ export class TelegramGoogleAuth {
   async showGoogleLogoutAccounts(
     identity: TelegramMessageIdentity,
     messageId?: number,
+    updateDraft?: UpdateCommandDraft,
   ): Promise<void> {
+    const show = async (text: string, markup: InlineKeyboardMarkup) => {
+      await updateDraft?.(text);
+      await this.gateway.sendOrEditPicker(identity, messageId, text, markup);
+    };
     let accounts: string[];
     try {
       const worker = await this.connectWorker({ kind: "user", id: String(identity.senderId) });
       accounts = await this.listGoogleAccounts(worker);
     } catch {
-      await this.gateway.sendOrEditPicker(
-        identity,
-        messageId,
+      await show(
         "I couldn't check the connected Google accounts. Please try again.",
         {
           inline_keyboard: [
@@ -272,9 +276,7 @@ export class TelegramGoogleAuth {
     }
 
     if (accounts.length === 0) {
-      await this.gateway.sendOrEditPicker(
-        identity,
-        messageId,
+      await show(
         "No Google accounts are connected.\n\nUse /login_google to connect one.",
         { inline_keyboard: [] },
       );
@@ -288,12 +290,7 @@ export class TelegramGoogleAuth {
       }),
     ]);
     rows.push([this.button("Refresh", { type: "show_google_logout_accounts" })]);
-    await this.gateway.sendOrEditPicker(
-      identity,
-      messageId,
-      "Choose the Google account to disconnect.",
-      { inline_keyboard: rows },
-    );
+    await show("Choose the Google account to disconnect.", { inline_keyboard: rows });
   }
 
   async showGoogleLogoutConfirmation(
@@ -397,13 +394,13 @@ export class TelegramGoogleAuth {
     identity: TelegramMessageIdentity,
     worker: WorkerClient,
     email?: string,
+    updateDraft?: UpdateCommandDraft,
   ): Promise<GooglePromptOutcome> {
     const release = this.logins.claim(identity.senderId);
     if (!release) {
-      await this.gateway.bot.api.sendMessage(
-        identity.chatId,
-        "You already have a login in progress. Finish it or use /cancel_google_login first.",
-      );
+      const text = "You already have a login in progress. Finish it or use /cancel_google_login first.";
+      await updateDraft?.(text);
+      await this.gateway.bot.api.sendMessage(identity.chatId, text);
       return "not_sent";
     }
 
@@ -426,7 +423,7 @@ export class TelegramGoogleAuth {
       }
       return outcome;
     }
-    const delivery = await this.updateGoogleLoginStatus(login, [
+    const prompt = [
       "Google Sign In",
       "",
       "Send the Google account email address you want to connect.",
@@ -434,7 +431,9 @@ export class TelegramGoogleAuth {
       "You can connect more accounts later by running /login_google again.",
       "",
       "This account will be used in your private chats.",
-    ].join("\n"), this.googleCancelMarkup(login));
+    ].join("\n");
+    await updateDraft?.(prompt);
+    const delivery = await this.updateGoogleLoginStatus(login, prompt, this.googleCancelMarkup(login));
     if (delivery === "not_sent") {
       release();
       await this.gateway.bot.api.sendMessage(
@@ -479,7 +478,12 @@ export class TelegramGoogleAuth {
     }
 
     if (login.state.status === "awaiting_email") {
-      await this.startGoogleLoginForEmail(login, text);
+      const stopTyping = startTyping(this.gateway, identity.chatId);
+      try {
+        await this.startGoogleLoginForEmail(login, text, ctx.message?.message_id);
+      } finally {
+        stopTyping();
+      }
       return true;
     }
 
@@ -501,20 +505,27 @@ export class TelegramGoogleAuth {
     return true;
   }
 
-  private async startGoogleLoginForEmail(login: ActiveGoogleLogin, email: string): Promise<GooglePromptOutcome> {
+  private async startGoogleLoginForEmail(login: ActiveGoogleLogin, email: string, draftId?: number): Promise<GooglePromptOutcome> {
     const current = () => this.googleLoginsByUser.get(login.userId) === login;
+    clearTimeout(login.expiryTimer);
+    login.state = { status: "starting" };
+    const updateDraft = draftId === undefined
+      ? undefined
+      : await startCommandDraft(this.gateway, login.authChatId, draftId);
+    if (!current()) return "not_sent";
+
     const askForEmailAgain = async (reason: string): Promise<GooglePromptOutcome> => {
+      const text = `${reason}\n\nSend the Google account email address again, or use /cancel_google_login.`;
+      await updateDraft?.(text);
       if (!current()) return "not_sent";
       login.state = { status: "awaiting_email" };
       this.scheduleExpiry(login, Date.now() + GOOGLE_PROMPT_MS);
       const delivery = await this.updateGoogleLoginStatus(
-        login, `${reason}\n\nSend the Google account email address again, or use /cancel_google_login.`,
+        login, text,
         this.googleCancelMarkup(login),
       );
       return delivery === "sent" ? "email_requested" : delivery;
     };
-    clearTimeout(login.expiryTimer);
-    login.state = { status: "starting" };
     let response: GoogleLoginStartResponse;
     try {
       response = await unary(login.worker, "startGoogleLogin", { email });
@@ -552,25 +563,33 @@ export class TelegramGoogleAuth {
       ...(copyLinkAvailable ? [[{ text: "Copy Link", copy_text: { text: copyLink } }]] : []),
       ...this.googleCancelMarkup(login).inline_keyboard,
     ];
-    return this.updateGoogleLoginStatus(
-      login,
-      [
-        `Connect ${response.email} To Tandoor`,
-        "",
-        "Tap Open Google Sign In below to continue.",
-        "",
-        ...(copyLinkAvailable
-          ? ["If Google isn't signed in there, tap Copy Link and paste it into your browser."]
-          : []),
-        "",
-        "Please finish sign-in within 9 minutes.",
-        "",
-        "After you approve access, Google should return you to Tandoor automatically.",
-        "",
-        "If the return page has a problem, copy its address and send it here. Tandoor will delete that message after using it.",
-      ].join("\n"),
-      { inline_keyboard: handoffButtons },
-    );
+    // The email is a new turn. Keep subsequent status edits on the new sign-in card.
+    const promptId = login.statusMessageId;
+    const text = [
+      `Connect ${response.email} To Tandoor`,
+      "",
+      "Tap Open Google Sign In below to continue.",
+      "",
+      ...(copyLinkAvailable
+        ? ["If Google isn't signed in there, tap Copy Link and paste it into your browser."]
+        : []),
+      "",
+      "Please finish sign-in within 9 minutes.",
+      "",
+      "After you approve access, Google should return you to Tandoor automatically.",
+      "",
+      "If the return page has a problem, copy its address and send it here. Tandoor will delete that message after using it.",
+    ].join("\n");
+    await updateDraft?.(text);
+    if (!current()) return "not_sent";
+    const delivery = await this.updateGoogleLoginStatus(login, text, { inline_keyboard: handoffButtons }, "new");
+    if (promptId !== undefined && delivery === "sent") {
+      // The new card already owns cancellation; clearing the old keyboard is best effort.
+      void withTelegramDeadline((signal) =>
+        this.gateway.bot.api.editMessageReplyMarkup(login.authChatId, promptId, {}, signal),
+      ).catch(() => undefined);
+    }
+    return delivery;
   }
 
   private googleCancelMarkup(login: ActiveGoogleLogin): InlineKeyboardMarkup {
@@ -583,9 +602,11 @@ export class TelegramGoogleAuth {
     login: ActiveGoogleLogin,
     text: string,
     replyMarkup?: InlineKeyboardMarkup,
+    mode: "update" | "new" = "update",
   ): Promise<MessageDelivery> {
     try {
-      login.statusMessageId = await publishSignInMessage(this.gateway.bot.api, login.authChatId, login.statusMessageId,
+      const messageId = mode === "new" ? undefined : login.statusMessageId;
+      login.statusMessageId = await publishSignInMessage(this.gateway.bot.api, login.authChatId, messageId,
         text, replyMarkup ?? { inline_keyboard: [] });
       return "sent";
     } catch (error) {

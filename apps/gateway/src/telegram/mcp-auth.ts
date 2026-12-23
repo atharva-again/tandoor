@@ -4,6 +4,7 @@ import { workerScope, type TelegramMessageIdentity, type WorkerScope } from "@ta
 import { privateChatForWorker } from "./destination.js";
 import type { ConnectWorker } from "../workers/worker-client.js";
 import type { TelegramUI } from "./ui.js";
+import type { UpdateCommandDraft } from "./response-presenter.js";
 import { MCP_SIGN_IN_NAMES, parseMcpServerConfigs, type McpSignInService } from "@tandoor/shared/mcp-config";
 import { MCP_LOGIN_TTL_MS } from "@tandoor/shared/mcp-oauth-login";
 import { parseIntegrationConnectRequest, type IntegrationConnectStatus, type McpLoginIntent } from "@tandoor/shared/integration-connect";
@@ -55,6 +56,7 @@ export class TelegramMcpAuth {
     identity: TelegramMessageIdentity,
     serverName: McpSignInService,
     intent: McpLoginIntent,
+    updateDraft?: UpdateCommandDraft,
   ): Promise<IntegrationConnectStatus> {
     if (identity.chatType !== "private") throw new Error("MCP sign-in is available in private chat only.");
     this.assertServer(serverName);
@@ -99,9 +101,10 @@ export class TelegramMcpAuth {
         const consent = serverName === "cloudflare"
           ? "Tap the button below. On Cloudflare’s consent screen, choose Full access for the widest coverage, or choose fewer permissions."
           : "Tap the button below and approve access.";
+        const text = `Connect ${displayName} to your Tandoor account. ${consent} Then return to Telegram.${copyLinkAvailable ? " If needed, use Copy Link and paste it into your browser." : ""}`;
+        await updateDraft?.(text);
         login.messageId = await publishSignInMessage(
-          this.ui.bot.api, identity.chatId, undefined,
-          `Connect ${displayName} to your Tandoor account. ${consent} Then return to Telegram.${copyLinkAvailable ? " If needed, use Copy Link and paste it into your browser." : ""}`,
+          this.ui.bot.api, identity.chatId, undefined, text,
           {
             inline_keyboard: [
               [{ text: `Connect ${displayName}`, url: copyLink }],
@@ -146,27 +149,23 @@ export class TelegramMcpAuth {
   }
 
   private async finishLogin(login: ActiveMcpLogin, url: URL): Promise<"success" | "failed"> {
-    const oauthError = url.searchParams.get("error") ?? "";
-    const oauthErrorDescription = url.searchParams.get("error_description") ?? "";
-    const code = url.searchParams.get("code") ?? "";
+    const name = MCP_SIGN_IN_NAMES[login.serverName];
+    // Telegram delivery cannot change the outcome of the OAuth exchange.
+    const notify = (text: string) => publishSignInMessage(
+      this.ui.bot.api, login.chatId, login.messageId, text, { inline_keyboard: [] },
+    ).catch(() => undefined);
     try {
       await login.backend.complete({
         state: login.state,
-        code,
+        code: url.searchParams.get("code") ?? "",
         issuer: url.searchParams.get("iss") ?? "",
-        oauthError,
-        oauthErrorDescription,
+        oauthError: url.searchParams.get("error") ?? "",
+        oauthErrorDescription: url.searchParams.get("error_description") ?? "",
       });
-      await this.ui.bot.api.sendMessage(
-        login.chatId,
-        `${MCP_SIGN_IN_NAMES[login.serverName]} is connected to your Tandoor account.`,
-      ).catch(() => undefined);
+      await notify(`${name} is connected to your Tandoor account.`);
       return "success";
     } catch (error) {
-      await this.ui.bot.api.sendMessage(
-        login.chatId,
-        `Could not connect ${MCP_SIGN_IN_NAMES[login.serverName]}: ${error instanceof Error ? error.message : "MCP sign-in failed."}`,
-      ).catch(() => undefined);
+      await notify(`Could not connect ${name}: ${error instanceof Error ? error.message : "MCP sign-in failed."}`);
       return "failed";
     } finally {
       this.removeLogin(login.state);

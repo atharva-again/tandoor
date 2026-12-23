@@ -3,6 +3,21 @@ import { previewText, splitTelegramText } from "./message-formatting.js";
 import type { TelegramUI } from "./ui.js";
 import { withTelegramDeadline } from "./send-policy.js";
 
+export type UpdateCommandDraft = (text: string) => Promise<void>;
+
+export async function startCommandDraft(
+  ui: TelegramUI, chatId: number, draftId: number,
+): Promise<UpdateCommandDraft> {
+  const update: UpdateCommandDraft = async (text) => {
+    // A failed preview must not block the account operation or its permanent result.
+    await withTelegramDeadline(
+      (signal) => ui.bot.api.sendMessageDraft(chatId, draftId, text, {}, signal), undefined, 3_000,
+    ).catch(() => undefined);
+  };
+  await update("");
+  return update;
+}
+
 export function startTyping(ui: TelegramUI, chatId: number): () => void {
   const controller = new AbortController();
   const send = () => {
