@@ -16,6 +16,7 @@ import {
 import { storeAttachment, type AgentResponse, type ResponseButton } from "@tandoor/shared/agent-response";
 import { extractWorkspaceMedia } from "../media/media.js";
 import { attachButtons, buttonsFromEntry } from "./response-buttons.js";
+import { telegramData } from "./telegram-entry.js";
 
 export const MessageResponse = defineDocFamily<{
   response: AgentResponse | null;
@@ -30,19 +31,6 @@ export const MessageResponse = defineDocFamily<{
   initial: () => ({ response: null, advanceAfterStop: false }),
   checkpointWhen: () => false,
 });
-
-function requestIdFromEntry(entry: EntryRecord): string | undefined {
-  if (
-    entry.kind !== "tandoor.telegram.input" ||
-    typeof entry.data !== "object" ||
-    entry.data === null ||
-    Array.isArray(entry.data)
-  ) {
-    return undefined;
-  }
-  const requestId = entry.data.requestId;
-  return typeof requestId === "string" && requestId.length > 0 ? requestId : undefined;
-}
 
 function answerText(entry: EntryRecord | undefined): string {
   if (!entry) throw new Error("The completed answer is missing.");
@@ -116,7 +104,7 @@ async function snapshotRunResponses(
       context,
     );
     for (const entry of page.items) {
-      const requestId = requestIdFromEntry(entry);
+      const requestId = telegramData(entry)?.requestId;
       if (requestId) requests.push(requestId);
       buttons = buttonsFromEntry(entry) ?? buttons;
     }
