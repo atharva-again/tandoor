@@ -13,6 +13,8 @@ import type { ConversationAction } from "@tandoor/protocol";
 import { FileCredentialStore } from "./auth/credential-store.js";
 import type { WorkerConfig } from "./config.js";
 import { Conversations } from "./conversation/conversations.js";
+import { HistoryIndexer } from "./conversation/history/indexer.js";
+import { historyTools } from "./conversation/history/tools.js";
 import { controlConversation as runConversationControl } from "./conversation/control.js";
 import { AdvanceInboxAfterStop } from "./conversation/inbox-after-stop.js";
 import { WorkerMessages } from "./conversation/messages.js";
@@ -44,6 +46,7 @@ export class DurableWorkerRuntime {
     readonly integrations: Pick<IntegrationRequestBroker, "subscribe" | "resolve">,
     private readonly codemodeSandbox: CodemodeSandbox,
     readonly mcp: McpRuntime,
+    private readonly history: HistoryIndexer,
   ) {
     this.google = new GoogleAccounts(config, workspace);
     this.conversations = new Conversations(harness, config, workspace);
@@ -65,12 +68,14 @@ export class DurableWorkerRuntime {
     const integrationBroker = new IntegrationRequestBroker();
     const integrationClient = new GatewayIntegrationClient(config.scope, integrationBroker);
     const registry = createRegistry();
+    const history = new HistoryIndexer(join(config.dataDir, "search.sqlite"));
     const codemodeSandbox = new CodemodeSandbox();
     let mcpRuntime: McpRuntime | undefined;
     try {
       mcpRuntime = await McpRuntime.install(config, registry, workspaceRoot, createGitHubTokenProvider(config.scope, integrationBroker));
       registry.install(CodingTools);
       registry.install(createCodemodeExtension({ sandbox: codemodeSandbox }));
+      registry.install(historyTools(history));
       registry.install(GogAgentGuidance);
       registry.install(MetakipAgentGuidance);
       registry.install(createConnectTool(integrationClient));
@@ -112,6 +117,7 @@ export class DurableWorkerRuntime {
         },
         BACKGROUND_CONTEXT,
       );
+      history.start(harness);
       harness.resume();
       return new DurableWorkerRuntime(
         harness,
@@ -121,9 +127,10 @@ export class DurableWorkerRuntime {
         integrationBroker,
         codemodeSandbox,
         mcpRuntime,
+        history,
       );
     } catch (error) {
-      await Promise.all([mcpRuntime?.close(), codemodeSandbox.close()]);
+      await Promise.all([mcpRuntime?.close(), codemodeSandbox.close(), history.close()]);
       throw error;
     }
   }
@@ -151,6 +158,7 @@ export class DurableWorkerRuntime {
       await this.harness.close(BACKGROUND_CONTEXT);
     } finally {
       await Promise.all([
+        this.history.close(),
         this.mcp.close(),
         this.codemodeSandbox.close(),
       ]);

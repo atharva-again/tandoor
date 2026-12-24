@@ -12,6 +12,7 @@ import { restoreAttachment, type AgentResponse } from "@tandoor/shared/agent-res
 import { AdvanceInboxAfterStop } from "./inbox-after-stop.js";
 import { MessageResponse } from "./response-snapshot.js";
 import { inputTimeContext } from "./time-context.js";
+import { ATTACHMENT_PROMPT, requiresSnapshot, telegramEntry } from "./telegram-entry.js";
 
 export class InvalidAgentMessage extends Error {}
 
@@ -59,16 +60,7 @@ export class WorkerMessages {
         requestId: message.requestId,
         content,
         whenBusy: onlyIfIdle ? "reject" : "followUp",
-        entry: {
-          kind: "tandoor.telegram.input",
-          data: {
-            requestId: message.requestId,
-            responseSnapshot: true,
-            channel: message.channel || "telegram",
-            senderId: message.senderId, senderName: message.senderName,
-            chatId: message.chatId, timestampMs: message.timestampMs,
-          },
-        },
+        entry: telegramEntry(message),
       }, BACKGROUND_CONTEXT);
       return this.receipt(await submission.status(BACKGROUND_CONTEXT));
     } catch (error) {
@@ -140,7 +132,7 @@ export class WorkerMessages {
         return { ...response, attachments: attachments.map(restoreAttachment) };
       }
       const input = await conversation.commit((tx) => tx.entry(settled.entry), context);
-      if (input?.data && typeof input.data === "object" && !Array.isArray(input.data) && input.data.responseSnapshot === true) {
+      if (requiresSnapshot(input)) {
         throw new Error("The response could not be prepared for delivery. Please try the request again.");
       }
       const entry = await conversation.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
@@ -165,7 +157,7 @@ export class WorkerMessages {
   private async messageContent(message: AgentMessage) {
     const { attachments } = message;
     const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
-      { type: "text", text: message.text || "Please inspect the attached file." },
+      { type: "text", text: message.text || ATTACHMENT_PROMPT },
     ];
     const time = inputTimeContext(message, Date.now());
     if (time) content.unshift({ type: "text", text: time });

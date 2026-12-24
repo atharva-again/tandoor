@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { LiveDoc, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { conversationKey } from "@tandoor/shared/scope";
+import { telegramActor } from "./telegram-entry.js";
 
 export interface TelegramRunContext {
   conversationKey: string;
@@ -44,20 +45,10 @@ export async function telegramContextForRun(
   api: ToolExecutionApi, context: Context, { interactiveOnly = false }: { interactiveOnly?: boolean } = {},
 ): Promise<TelegramRunContext> {
   const telegramInputs: TelegramRunContext[] = [];
-  for (const { kind, data } of await telegramEntriesForRun(api, context)) {
-    if (kind !== "tandoor.telegram.input" || typeof data !== "object" || data === null || Array.isArray(data)) continue;
+  for (const entry of await telegramEntriesForRun(api, context)) {
+    const data = telegramActor(entry);
+    if (!data) continue;
     const { senderId, chatId, senderName, channel, timestampMs, requestId } = data;
-    if (
-      typeof senderId !== "string" ||
-      !/^\d{1,20}$/.test(senderId) ||
-      typeof chatId !== "string" ||
-      !/^-?\d{1,20}$/.test(chatId) ||
-      typeof senderName !== "string" ||
-      typeof channel !== "string" ||
-      typeof requestId !== "string" ||
-      typeof timestampMs !== "number" ||
-      !Number.isFinite(timestampMs)
-    ) continue;
     if (interactiveOnly && !requestId.startsWith("telegram:")) {
       throw new Error("This action requires a live Telegram request, not a scheduled run.");
     }
