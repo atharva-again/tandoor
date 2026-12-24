@@ -1,0 +1,327 @@
+Tandoor Memory Reading List — December 1–23, 2026
+
+100 distinct posts, not 100 independent experiments. 88 are from DEV Community. Includes author series, product builders, tutorials and vendor material. Categories are reading suggestions, not endorsements. Dates are from the pages. Titles may be shortened.
+
+Firsthand Accounts Worth Starting With
+
+1. Dec 13 — Building a Personal Executive Assistant - Part 2: What I Got Wrong
+Recheck the live calendar: a faithful copy can still be obsolete.
+https://dev.to/just_insane/building-a-personal-executive-assistant-part-2-what-i-got-wrong-1gi9
+
+2. Dec 7 — Storing my AI agent's memories was easy. Maintaining them wasn't.
+Distinguish a wrong fact from a correct fact recalled at the wrong time.
+https://dev.to/rbert_kovcs_b302f5f2ee7/storing-my-ai-agents-memories-was-easy-maintaining-them-wasnt-1918
+
+3. Dec 15 — When Two Agents Edit the Same Wiki Page, Who Wins? Compare-and-Swap for Markdown Know…
+Concurrent Markdown edits need conflict handling.
+https://dev.to/affineofficial/when-two-agents-edit-the-same-wiki-page-who-wins-compare-and-swap-for-markdown-knowledge-bases-lp8
+
+4. Dec 15 — I built Clio, a self-hosted PWA that combines a diary, notes and reminders in one gen…
+Keep human notes editable by restricting automated rewrites.
+https://dev.to/jbcanillo/i-built-clio-a-self-hosted-pwa-that-combines-a-diary-notes-and-reminders-in-one-generative-ui-2331
+
+5. Dec 20 — My AI companion's memory started quoting itself
+Don’t treat an agent’s own summaries as fresh evidence.
+https://dev.to/rbert_mt/my-ai-companions-memory-started-quoting-itself-2g4b
+
+6. Dec 22 — I Tested 5 Ways to Give an AI Assistant Memory. One Decided My Wife Was My Son.
+Test family relationships, not just whether a name was retrieved.
+https://dev.to/adityamangal98/i-tested-5-ways-to-give-an-ai-assistant-memory-one-decided-my-wife-was-my-son-5hco
+
+7. Dec 19 — When Session Notes Pretend to Be Hindsight Memory
+Check that a saved preference actually changes the next answer.
+https://dev.to/augustyab/when-session-notes-pretend-to-be-hindsight-memory-28j8
+
+8. Dec 17 — Why I Stopped Letting My AI Agent Auto-Save Everything to Memory
+Don’t turn debugging guesses into settled facts.
+https://dev.to/revaki_arepalli_7dfd319ca/why-i-stopped-letting-my-ai-agent-auto-save-everything-to-memory-4dec
+
+9. Dec 21 — Building a Personal Executive Assistant - Part 1
+Separate evidence from the search index.
+https://dev.to/just_insane/building-a-personal-executive-assistant-part-1-3hie
+
+10. Dec 17 — How I paired Hindsight with SQLite for graceful fallback
+Plan for memory-service outages.
+https://dev.to/jaisuryamuraridamerla/how-i-paired-hindsight-with-sqlite-for-graceful-fallback-3h9o
+
+
+Vendor Posts and Platform Guides
+
+11. Dec 17 — Mem0 vs Hindsight vs Supermemory for Production AI Agent Memory
+https://mem0.ai/library/agent-memory/comparison-mem0-vs-hindisght-vs-supermemory
+
+12. Dec 21 — Introducing Dreaming, Self-Improving Agent Memory for Any Coding Agent
+https://entire.com/blog/introducing-dreaming-self-improving-agent-memory-for-any-coding-agent
+
+13. Dec 23 — How to build AI agent memory with Pinecone
+https://www.pinecone.io/learn/ai-agent-memory/
+
+14. Dec 9 — How agent memory works, from capture to forgetting
+https://redis.io/blog/how-agent-memory-works-from-capture-to-forgetting/
+
+15. Dec 6 — The Quick DIY Fix: Swapping `MemorySaver` for `AsyncPostgresSaver` + `AsyncPostgresSt…
+https://camelai.com/blog/persist-langchain-agent-memory-across-restarts
+
+16. Dec 17 — Customer context graphs: giving AI agents a 360-degree view of your customers
+https://neo4j.com/blog/agentic-ai/customer-context-graph/
+
+17. Dec 9 — Teach Your Agent to Dream: A Self-Improving Agent with Strands Stash and Amazon Nova …
+https://builder.aws.com/content/3NAsNls7yBeyA4EXFCu2MPdFmxD/teach-your-agent-to-dream-a-self-improving-agent-with-strands-stash-and-amazon-nova
+
+
+Files, Local Storage, and Shared Workspaces
+
+18. Dec 16 — I asked builders where their coding agents keep memory. Almost nobody said "vector da…
+https://dev.to/mohakbajaj/i-asked-builders-where-their-coding-agents-keep-memory-almost-nobody-said-vector-database-4g87
+
+19. Dec 12 — RemVest: Human-Curated Memory for LLMs — One SQLite Brain, Three Clients
+https://dev.to/sleepti3ht/remvest-human-curated-memory-for-llms-one-sqlite-brain-three-clients-574l
+
+20. Dec 15 — Why I Ditched Vector DBs for SQLite FTS5 + Host-LLM Query Expansion in My Claude Code…
+https://dev.to/noahtran/why-i-ditched-vector-dbs-for-sqlite-fts5-host-llm-query-expansion-in-my-claude-code-decision-pj2
+
+21. Dec 18 — Your AI assistant has amnesia — here's the SQLite memory layer I use (schema + 60 lin…
+https://dev.to/prokurorus/your-ai-assistant-has-amnesia-heres-the-sqlite-memory-layer-i-use-schema-60-lines-of-code-3j6e
+
+22. Dec 19 — Claude Code Memory: CLAUDE.md, Auto Memory and /memory
+https://www.turboai.dev/blog/claude-code-memory-guide
+
+23. Dec 21 — I Built Molt After OpenClaw Forgot My PostgreSQL Decision
+https://dev.to/naheel0/i-built-molt-after-openclaw-forgot-my-postgresql-decision-noc
+
+24. Dec 7 — Memory Without a Memory API: File Memory & Dreaming | B3IQ
+https://b3iq.org/blog/memory-without-a-memory-api-file-memory-and-dreaming-jobs
+
+25. Dec 22 — Sephira: local-first memory for coding agents. Let's build it together.
+https://dev.to/allannguginganga/sephira-local-first-memory-for-coding-agents-lets-build-it-together-1ld1
+
+26. Dec 14 — I Built a Shared Brain for All My AI Agents
+https://dev.to/aidenzhanming/i-built-a-shared-brain-for-all-my-ai-agents-1h2m
+
+27. Dec 22 — I built a local memory for my ChatGPT and Claude chats
+https://dev.to/meetraval09/i-built-a-local-memory-for-my-chatgpt-and-claude-chats-2ain
+
+28. Dec 9 — Building Muninn: one memory for every AI app you use
+https://dev.to/wpcortes75/building-muninn-one-memory-for-every-ai-app-you-use-17oo
+
+29. Dec 17 — Claude Code deletes your sessions after 30 days. I built a local memory so it stops f…
+https://dev.to/doan_idriz/claude-code-deletes-your-sessions-after-30-days-i-built-a-local-memory-so-it-stops-forgetting-3a33
+
+30. Dec 17 — Give Claude Code a memory that survives sessions: one import line, one setting, one r…
+https://dev.to/fieldfirm/give-claude-code-a-memory-that-survives-sessions-one-import-line-one-setting-one-rules-file-5mm
+
+31. Dec 22 — Claude Code Memory Deep Dive (9): Where Should This Information Live?
+https://dev.to/_94be737e156beb4d74df2/claude-code-memory-deep-dive-9-where-should-this-information-live-3hh2
+
+32. Dec 22 — What Claude Code learned this morning is invisible to Cursor this afternoon
+https://dev.to/allannguginganga/what-claude-code-learned-this-morning-is-invisible-to-cursor-this-afternoon-4gj6
+
+33. Dec 9 — Claude Code Memory: Built-In vs a File Protocol
+https://dev.to/amareswer/claude-code-memory-built-in-vs-a-file-protocol-26l9
+
+34. Dec 18 — I Built Memory for My AI Agents to Save Tokens. It Exposed a RAG Failure Instead.
+https://dev.to/necoz/i-built-memory-for-my-ai-agents-to-save-tokens-it-exposed-a-rag-failure-instead-26f1
+
+35. Dec 16 — Your AI Agent Forgets Everything. That's a Design Choice.
+https://dev.to/geppi_b3d7add422559d44be7/your-ai-agent-forgets-everything-thats-a-design-choice-8c3
+
+36. Dec 19 — Your AI Coding Agent Forgets. What If Your Project Had a Memory?
+https://dev.to/ink01101011/your-ai-coding-agent-forgets-what-if-your-project-had-a-memory-ii0
+
+37. Dec 15 — Claude Code Memory Deep Dive (4): Three Scopes for Subagent Memory
+https://dev.to/_94be737e156beb4d74df2/claude-code-memory-deep-dive-4-three-scopes-for-subagent-memory-el0
+
+38. Dec 5 — Claude Code doesn't forget. It just never wrote anything down.
+https://dev.to/danielasalgadov/claude-code-doesnt-forget-it-just-never-wrote-anything-down-2bl0
+
+39. Dec 9 — Claude Code Memory Deep Dive (2): From One Correction to MEMORY.md
+https://dev.to/_94be737e156beb4d74df2/claude-code-memory-deep-dive-2-from-one-correction-to-memorymd-3362
+
+40. Dec 16 — Claude Code Memory Deep Dive (5): The Work After a Turn Ends
+https://dev.to/_94be737e156beb4d74df2/claude-code-memory-deep-dive-5-the-work-after-a-turn-ends-2e1f
+
+41. Dec 16 — Your team's AI tools don't share a memory. We measured what that costs.
+https://dev.to/joshinamsterdamai/your-teams-ai-tools-dont-share-a-memory-heres-what-we-did-about-it-3e4i
+
+42. Dec 7 — Claude Code Memory Deep Dive (0): Five Ways Memory Survives a Session
+https://dev.to/_94be737e156beb4d74df2/claude-code-memory-deep-dive-0-five-ways-memory-survives-a-session-20p0
+
+43. Dec 2 — What does Claude Code remember, and what can the next teammate still not see?
+https://dev.to/mindmux/what-does-claude-code-remember-and-what-can-the-next-teammate-still-not-see-1769
+
+44. Dec 18 — I built a self-contained memory system for coding agents
+https://dev.to/mr_mornin_star/i-built-a-self-contained-memory-system-for-coding-agents-16gj
+
+45. Dec 19 — Your coding agent's memory goes stale. Here's what six developers tried.
+https://dev.to/zlareb1/your-coding-agents-memory-goes-stale-heres-what-six-developers-tried-n9b
+
+46. Dec 7 — What if AI memory worked like a wiki that "sleeps"? What I learned testing this model…
+https://dev.to/julianomoreno/what-if-ai-memory-worked-like-a-wiki-that-sleeps-what-i-learned-testing-this-model-in-practice-o92
+
+47. Dec 2 — Agent Memory Part 1: Sharing Context Between Meta Muse and Grok Bot Using a Private G…
+https://dev.to/ramyadlapalli/agent-memory-part-1-sharing-context-between-meta-muse-and-grok-bot-using-a-private-github-repo-4500
+
+48. Dec 18 — How to share memory across Claude Code, Codex, and other AI agents
+https://dev.to/phoebe_49/how-to-share-memory-across-claude-code-codex-and-other-ai-agents-4m35
+
+49. Dec 13 — How to give Claude Code persistent memory across sessions
+https://dev.to/sovantica/how-to-give-claude-code-persistent-memory-across-sessions-2pg7
+
+50. Dec 22 — Claude Code says MEMORY.md is no longer strict rules. We asked it to run the tests. M…
+https://dev.to/joshinamsterdamai/claude-code-says-memorymd-is-no-longer-strict-rules-we-asked-it-to-run-the-tests-memorymd-said-2kcn
+
+51. Dec 12 — Why I don't use a vector database for my AI's memory
+https://dev.to/carlos_moyaortiz/why-i-dont-use-a-vector-database-for-my-ais-memory-1369
+
+
+Recall, Corrections, and Evaluation
+
+52. Dec 23 — Kill Ingest-Time Agent Memory: Why Raw Logs + SQL Beat Fancy Memory Stacks
+https://dev.to/moolukk/kill-ingest-time-agent-memory-why-raw-logs-sql-beat-fancy-memory-stacks-3fhp
+
+53. Dec 17 — I built a Memory Inspector to surface Hindsight reflections.
+https://dev.to/gopichand_k07/-i-built-a-memory-inspector-to-surface-hindsight-reflections-591f
+
+54. Dec 6 — I built a memory for my AI that says "not sure" instead of making things up
+https://dev.to/jose_heras_45914f114047c9/i-built-a-memory-for-my-ai-that-says-not-sure-instead-of-making-things-up-3hom
+
+55. Dec 9 — From a fast vector engine to a test I lost: nine months building memory for AI agents…
+https://dev.to/ayishikd/from-a-fast-vector-engine-to-a-test-i-lost-nine-months-building-memory-for-ai-agents-5c95
+
+56. Dec 8 — Agent memory without an LLM: testing it against Mem0 and Zep on facts that change
+https://dev.to/ayishikd/agent-memory-without-an-llm-testing-it-against-mem0-and-zep-on-facts-that-change-4l4j
+
+57. Dec 17 — agent memory that knows a fact expired hits different
+https://dev.to/juniorsir/agent-memory-that-knows-a-fact-expired-hits-different-5fpg
+
+58. Dec 14 — My agent keeps losing track of how things relate across sessions — is a graph-structu…
+https://sentx.ai/blog/agent-keeps-losing-track-things-relate-across/
+
+59. Dec 7 — Why Good Retrieval Still Fails
+https://www.0xadityaa.dev/blog/why-agent-memory-fails-after-retrieval
+
+60. Dec 18 — When Memory Pipelines Tell the Truth
+https://zalt.me/blog/memory-pipelines-tell-truth
+
+61. Dec 19 — One Memory Bank, Six Models: Why I Keyed Agent Memory to the Project, Not the Model
+https://dev.to/giyutomioka/one-memory-bank-six-models-why-i-keyed-agent-memory-to-the-project-not-the-model-2lj6
+
+62. Dec 17 — Agent Memory Failures Show Up First in Production Conversations
+https://dev.to/shubhampalriwala/agent-memory-failures-show-up-first-in-production-conversations-4chm
+
+63. Dec 17 — Recall was not enough: what I learned when my agent's memory missed the right inciden…
+https://dev.to/shruthi_dhudigam_3c0dbcc1/recall-was-not-enough-what-i-learned-when-my-agents-memory-missed-the-right-incident-3gho
+
+64. Dec 18 — Designing Agent Memory That Fails Gracefully (and Shows Its Work)
+https://dev.to/sayyadsanaruhabux/designing-agent-memory-that-fails-gracefully-and-shows-its-work-1p32
+
+65. Dec 20 — Why AI Agent Memories Hallucinate — And How We Measured Abstention on 345 Hard Traps …
+https://dev.to/gomez5757/why-ai-agent-memories-hallucinate-and-how-we-measured-abstention-on-345-hard-traps-with-sqlite-251g
+
+66. Dec 10 — Long-term memory for AI agents in one SQLite file — 92.6% on LongMemEval-S at $0.0065…
+https://dev.to/kimseungdae5/long-term-memory-for-ai-agents-in-one-sqlite-file-926-on-longmemeval-s-at-00065question-2pgj
+
+67. Dec 1 — Hybrid search for AI agent memory in SQLite: FTS5 + sqlite-vec + Reciprocal Rank Fusi…
+https://dev.to/kapilanspec/hybrid-search-for-ai-agent-memory-in-sqlite-fts5-sqlite-vec-reciprocal-rank-fusion-jfm
+
+68. Dec 21 — Your AI Agent Remembers Everything. That Is Exactly Why It Fails
+https://dev.to/faraz_farhan_83ed23a154a2/your-ai-agent-remembers-everything-that-is-exactly-why-it-fails-406i
+
+69. Dec 21 — I benchmarked 12 agent memory systems against the dumbest baseline: pasting the raw h…
+https://dev.to/sl4m3/i-benchmarked-12-agent-memory-systems-against-the-dumbest-baseline-pasting-the-raw-history-back-in-3l36
+
+70. Dec 15 — I replicated DejaVuBench on a real production workload. Agent memory helps until the …
+https://dev.to/dm_maslennikov/i-replicated-dejavubench-on-a-real-production-workload-agent-memory-helps-until-the-rules-change-313a
+
+71. Dec 17 — I built a benchmark for agent memory, and my first version proved nothing
+https://dev.to/allenki_harshini_af698651/i-built-a-benchmark-for-agent-memory-and-my-first-version-proved-nothing-37df
+
+72. Dec 18 — Why Dense-Only Agent Memory Dropped to 20% Hit@1 — and How We Fixed It with Embedded …
+https://dev.to/samcodesai/why-dense-only-agent-memory-dropped-to-20-hit1-and-how-we-fixed-it-with-embedded-rust-sutradb-268i
+
+73. Dec 17 — How Vector Databases Help AI Remember Information
+https://dev.to/mukhil_77/how-vector-databases-help-ai-remember-information-8k4
+
+74. Dec 7 — Bigger context windows won't fix your agent's amnesia. Two Markdown files will.
+https://dev.to/thebuilderspatch/bigger-context-windows-wont-fix-your-agents-amnesia-two-markdown-files-will-2bed
+
+75. Dec 20 — Can a 32K Context Window Beat a 128K Context Window? Experiments with AI Agent Memory…
+https://dev.to/lastreload/can-a-32k-context-window-beat-a-128k-context-window-experiments-with-ai-agent-memory-3f3f
+
+76. Dec 1 — Choosing an Agent Memory Tool: Test Conflicting Facts Before Trusting Recall
+https://dev.to/plur9/choosing-an-agent-memory-tool-test-conflicting-facts-before-trusting-recall-2963
+
+77. Dec 16 — The vector step is where agent memory goes wrong
+https://dev.to/valiantone/the-vector-step-is-where-agent-memory-goes-wrong-40h7
+
+78. Dec 7 — Vector Databases vs Relational Databases for Agent Memory Storage
+https://dev.to/kami_butt_69b922ade8de012/vector-databases-vs-relational-databases-for-agent-memory-storage-1hh2
+
+
+Other Build Logs, Comparisons, and Tutorials
+
+79. Dec 16 — Governed memory: why our open-source agent won't just "remember" things about you
+https://dev.to/xopcai/governed-memory-why-our-open-source-agent-wont-just-remember-things-about-you-2271
+
+80. Dec 22 — I built sponge, a personal AI agent you can talk to from Telegram or your terminal
+https://dev.to/kimhntae/i-built-sponge-a-personal-ai-agent-you-can-talk-to-from-telegram-or-your-terminal-1897
+
+81. Dec 22 — Your Memory, Becoming a Second You — AI memory is not a chat log: the settling loop f…
+https://dev.to/baizememory/your-memory-becoming-a-second-you-ai-memory-is-not-a-chat-log-the-settling-loop-from-instant-16ef
+
+82. Dec 19 — I Gave My Meeting Assistant a Memory With Hindsight
+https://dev.to/afreen_fasiha_18/i-gave-my-meeting-assistant-a-memory-with-hindsight-9gj
+
+83. Dec 19 — AI Agent Memory Architectures in 2026: Mem0 vs. Zep vs. LangMem
+https://dev.to/nextgenaiinsight/ai-agent-memory-architectures-in-2026-mem0-vs-zep-vs-langmem-1n7f
+
+84. Dec 19 — How I Gave Our Incident Agent Real Memory With Hindsight
+https://dev.to/varunvanteru/how-i-gave-our-incident-agent-real-memory-with-hindsight-24a4
+
+85. Dec 19 — Why I Kept SQLite Next to Hindsight in My Incident Agent
+https://dev.to/mukesh_nomula/why-i-kept-sqlite-next-to-hindsight-in-my-incident-agent-3jp
+
+86. Dec 9 — Notes from building CROW 2.0, a memory for documents and agents
+https://dev.to/marcosassarini/notes-from-building-crow-20-a-memory-for-documents-and-agents-2046
+
+87. Dec 20 — Why I Stopped Storing Chat Transcripts in Hindsight
+https://dev.to/nikhilboyanapalli/why-i-stopped-storing-chat-transcripts-in-hindsight-4ja9
+
+88. Dec 22 — Most agent memory stores facts. The expensive failures come from judgments.
+https://dev.to/leongaooo_2/most-agent-memory-stores-facts-the-expensive-failures-come-from-judgments-4igi
+
+89. Dec 12 — Agent memory in production: what six months of running my own taught me while the bet…
+https://dev.to/thefortthatholds/agent-memory-in-production-what-six-months-of-running-my-own-taught-me-while-the-beta-was-still-a-amk
+
+90. Dec 19 — Why my agent's Hindsight memory only remembered the happy ending
+https://dev.to/24b01a05e3/why-my-agents-hindsight-memory-only-remembered-the-happy-ending-2ho3
+
+91. Dec 20 — Why My Deployment Agent Needed Hindsight to Stop Repeat Outages
+https://dev.to/mahalakshmi_gudae/why-my-deployment-agent-needed-hindsight-to-stop-repeat-outages-p83
+
+92. Dec 19 — How I Stopped Repeating $120k/h Outages Using Hindsight
+https://dev.to/yarra_vivek/how-i-stopped-repeating-120kh-outages-using-hindsight-2d04
+
+93. Dec 16 — Building Long-Term AI Memory with Qdrant and Claude's MCP Server
+https://dev.to/postmanpat/building-long-term-ai-memory-with-qdrant-and-claudes-mcp-server-1cp0
+
+94. Dec 20 — MemWeave: Hierarchical Temporal Knowledge-Graph & Memory Consolidation Engine for Lon…
+https://dev.to/malvintnw/memweave-hierarchical-temporal-knowledge-graph-memory-consolidation-engine-for-long-running-ai-59li
+
+95. Dec 7 — Building Shared Agent Memory: Self Hosting Hindsight Over MCP (Part 2)
+https://dev.to/ramyadlapalli/building-shared-agent-memory-self-hosting-hindsight-over-mcp-part-2-2ppd
+
+96. Dec 19 — Why I Separated Agent Memory from Conversation History
+https://dev.to/sri_lalita_bhuvaneswari_devara/why-i-separated-agent-memory-from-conversation-history-178a
+
+97. Dec 14 — Hindsight's Learning Memory Layer: How Agent Memory Systems Move Beyond RAG to Persis…
+https://dev.to/mech_app_ai/hindsights-learning-memory-layer-how-agent-memory-systems-move-beyond-rag-to-persistent-skill-bj7
+
+98. Dec 21 — Leading options for AI agent memory layer architectures
+https://dev.to/izgorodin/leading-options-for-ai-agent-memory-layer-architectures-3phm
+
+99. Dec 16 — Hindsight: Agent Memory That Learns, Not Just Recalls
+https://dev.to/noor4tech/hindsight-agent-memory-that-learns-not-just-recalls-12b7
+
+100. Dec 19 — Why Outcome Memory Beats Naive Log RAG With Hindsight
+https://dev.to/kavya_sri/why-outcome-memory-beats-naive-log-rag-with-hindsight-25ec
