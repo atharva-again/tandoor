@@ -168,8 +168,10 @@ export class McpRuntime {
       const client = this.workerOAuthClient(serverName);
       const request = this.challenges.get(serverName);
       const result = await startMcpOAuthLogin(client, intent, {
-        // A custom Metakip endpoint may accept requests without a grant.
-        offerWithoutGrant: serverName === "cloudflare" || client.serverUrl === METAKIP_MCP_URL,
+        // These official endpoints can start sign-in without a prior auth challenge.
+        offerWithoutGrant: serverName === "cloudflare" ||
+          serverName === "posthog" ||
+          client.serverUrl === METAKIP_MCP_URL,
         request,
       });
       if (result.kind === "authorized") {

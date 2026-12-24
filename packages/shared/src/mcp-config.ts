@@ -8,10 +8,16 @@ import {
 export type ValidMcpServerConfig = Extract<McpServerConfigResult, { kind: "stdio" | "http" }>;
 export type HttpMcpServerConfig = Extract<ValidMcpServerConfig, { kind: "http" }>;
 
-export const MCP_SIGN_IN_NAMES = { metakip: "Metakip", github: "GitHub", cloudflare: "Cloudflare" } as const;
+export const MCP_SIGN_IN_NAMES = {
+  metakip: "Metakip",
+  github: "GitHub",
+  cloudflare: "Cloudflare",
+  posthog: "PostHog",
+} as const;
 export type McpSignInService = keyof typeof MCP_SIGN_IN_NAMES;
 
 const CLOUDFLARE_MCP_URL = "https://mcp.cloudflare.com/mcp";
+export const POSTHOG_MCP_URL = "https://mcp.posthog.com/mcp";
 export const METAKIP_MCP_URL = "https://mcp.metakip.com/mcp";
 
 const BUILT_IN_MCP_SERVERS = {
@@ -24,6 +30,10 @@ const BUILT_IN_MCP_SERVERS = {
     type: "http",
     url: CLOUDFLARE_MCP_URL,
     oauth: { scope: "offline_access user:read account:read" },
+  },
+  posthog: {
+    type: "http",
+    url: POSTHOG_MCP_URL,
   },
 };
 
@@ -90,6 +100,9 @@ export function parseMcpServerConfigs(raw: string | undefined): Map<string, Vali
     if (result.config.enabled === false) continue;
     if (name === "cloudflare" && url?.href !== CLOUDFLARE_MCP_URL) {
       throw new Error(`MCP server "cloudflare" is reserved for ${CLOUDFLARE_MCP_URL}; use another name for custom servers.`);
+    }
+    if (name === "posthog" && url?.href !== POSTHOG_MCP_URL) {
+      throw new Error(`MCP server "posthog" is reserved for ${POSTHOG_MCP_URL}; use another name for custom servers.`);
     }
     const namespace = mcpNamespace(name);
     const ambiguousWith = namespaces.get(namespace);
