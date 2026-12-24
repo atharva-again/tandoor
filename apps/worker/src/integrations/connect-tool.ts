@@ -46,7 +46,7 @@ export function createConnectTool(integrationClient: GatewayIntegrationClient) {
   });
   const retry = defineTool({
     name: "retry_sign_in",
-    description: "Find or retry this user's previous sign-in in Telegram, including websites, Google, GitHub, Metakip and Cloudflare. Use retry when the user asks for a fresh link, even in casual phrasing. Give the actual hostname or integration key if clear, or omit target to let the gateway use the sole eligible attempt. If multiple targets are returned, ask which one if the user has not specified. Use list to inspect options without issuing a link. This does not reopen the website or start a different task.",
+    description: "Find or retry this user's previous sign-in in Telegram, including websites, Google, GitHub, Metakip, Cloudflare and PostHog. Use retry when the user asks for a fresh link, even in casual phrasing. Give the actual hostname or integration key if clear, or omit target to let the gateway use the sole eligible attempt. If multiple targets are returned, ask which one if the user has not specified. Use list to inspect options without issuing a link. This does not reopen the website or start a different task.",
     parameters: obj({ action: oneOf(["list", "retry"]), target: opt(str({ minLength: 1, maxLength: 253 })) }),
     replay: "unsafe",
     executionMode: "sequential",

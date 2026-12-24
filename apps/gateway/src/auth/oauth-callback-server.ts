@@ -19,6 +19,7 @@ const MCP_PARTNER_LOGOS = {
   metakip: "metakip-logo.svg",
   github: "github-logo.svg",
   cloudflare: "cloudflare-logo.svg",
+  posthog: "posthog-logo.svg",
 } satisfies Record<McpSignInService, string>;
 
 function isMcpSignInService(service: string | null): service is McpSignInService {

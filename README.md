@@ -129,7 +129,7 @@ and website hostname. Reauthentication may still need the user. Use
 `/browser_disconnect` to list connections or `/browser_disconnect example.com`
 to remove a site's saved credential and profile.
 
-If a website, Google, GitHub, Metakip, or Cloudflare sign-in times out, Tandoor
+If a website, Google, GitHub, Metakip, Cloudflare, or PostHog sign-in times out, Tandoor
 updates the sign-in message. Tap **Try Again** or ask for a fresh link in chat;
 no exact phrase is required. A website retry keeps the original site. Signing in
 saves account access but does not rerun the original request. Return to Telegram
@@ -306,10 +306,10 @@ Optional:
 - `TANDOOR_GOOGLE_OAUTH_REDIRECT_URI` (Google callback URI; defaults to the `auth.tandoor.atharvaverma.com` callback above)
 - `TANDOOR_GOOGLE_OAUTH_CALLBACK_PORT` (gateway's loopback callback listener; defaults to `8787`)
 - `TANDOOR_CONTEXT_DEV_API_KEY` (optional; enables `web_search` and `web_fetch` with one gateway-owned key shared across scopes)
-- `TANDOOR_MCP_SERVERS_JSON` (optional additional MCP server configuration; Metakip and Cloudflare are built in)
+- `TANDOOR_MCP_SERVERS_JSON` (optional additional MCP server configuration; Metakip, Cloudflare, and PostHog are built in)
 - `TANDOOR_MCP_OAUTH_REDIRECT_URI` (optional public HTTPS callback; defaults to the Google callback host with the MCP callback path)
 
-Ask Tandoor to connect Metakip, GitHub, or Cloudflare in a private chat, or let
+Ask Tandoor to connect Metakip, GitHub, Cloudflare, or PostHog in a private chat, or let
 it check whether sign-in is needed when a request needs account access. A
 missing tool alone won't trigger a sign-in button. Each new button replaces
 the previous one for that integration. Approve access, then repeat the request.
@@ -380,6 +380,19 @@ to revoke it there. To disable the integration, set
 inside `mcpServers` in `TANDOOR_MCP_SERVERS_JSON`. The name `cloudflare` is
 reserved for the official endpoint; use a different name for a custom server.
 
+### PostHog MCP
+
+Use `/login_posthog` in a private chat to connect to PostHog's hosted
+[MCP server](https://posthog.com/docs/model-context-protocol). Tandoor uses the
+official `https://mcp.posthog.com/mcp` endpoint and PostHog's OAuth flow; no
+API key or operator-side OAuth credentials are needed. Approve access in
+PostHog, then retry your request. `/logout_posthog` removes the saved token
+from Tandoor, and `/cancel_login_posthog` cancels a pending sign-in. To revoke
+the grant as well, remove Tandoor from your connected apps in PostHog. To
+disable the integration, set
+`"posthog": {"url": "https://mcp.posthog.com/mcp", "enabled": false}` inside
+`mcpServers` in `TANDOOR_MCP_SERVERS_JSON`.
+
 ### Additional MCP Servers
 
 Additional MCP servers can be configured by the Tandoor operator using the
@@ -399,7 +412,7 @@ example:
 
 GitHub OAuth tokens are stored per user in the gateway data directory. Other MCP
 OAuth tokens are stored in each user's worker data directory. Metakip, GitHub,
-and Cloudflare have Telegram sign-in commands. Servers can use dynamic client registration or
+Cloudflare, and PostHog have Telegram sign-in commands. Servers can use dynamic client registration or
 a configured `oauth.clientId`; optional OAuth client settings belong in that
 server's `oauth` object. Client ID Metadata Documents are not supported yet.
 Set `TANDOOR_MCP_OAUTH_REDIRECT_URI` if the default callback URL or host
