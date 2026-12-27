@@ -8,34 +8,14 @@ import {
 export type ValidMcpServerConfig = Extract<McpServerConfigResult, { kind: "stdio" | "http" }>;
 export type HttpMcpServerConfig = Extract<ValidMcpServerConfig, { kind: "http" }>;
 
-export const MCP_SIGN_IN_NAMES = {
-  metakip: "Metakip",
-  github: "GitHub",
-  cloudflare: "Cloudflare",
-  posthog: "PostHog",
-} as const;
-export type McpSignInService = keyof typeof MCP_SIGN_IN_NAMES;
+export function isMcpServerName(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+}
 
-const CLOUDFLARE_MCP_URL = "https://mcp.cloudflare.com/mcp";
-export const POSTHOG_MCP_URL = "https://mcp.posthog.com/mcp";
-export const METAKIP_MCP_URL = "https://mcp.metakip.com/mcp";
-
-const BUILT_IN_MCP_SERVERS = {
-  metakip: {
-    type: "http",
-    url: METAKIP_MCP_URL,
-    oauth: { scope: "offline_access pages:read pages:comment pages:write" },
-  },
-  cloudflare: {
-    type: "http",
-    url: CLOUDFLARE_MCP_URL,
-    oauth: { scope: "offline_access user:read account:read" },
-  },
-  posthog: {
-    type: "http",
-    url: POSTHOG_MCP_URL,
-  },
-};
+export function mcpServerDisplayName(name: string): string {
+  if (name === "github") return "GitHub";
+  return name.split(/[-_]+/).filter(Boolean).map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`).join(" ") || name;
+}
 
 export function hostedGitHubServer(servers: ReadonlyMap<string, ValidMcpServerConfig>): HttpMcpServerConfig | undefined {
   const server = servers.get("github");
@@ -71,52 +51,60 @@ function readMcpEntries(raw: string | undefined): Record<string, unknown> {
   return parsed.mcpServers;
 }
 
+/** Operator configuration is shared by every worker, so it cannot carry one account's credentials. */
 export function parseMcpServerConfigs(raw: string | undefined): Map<string, ValidMcpServerConfig> {
-  const entries = { ...BUILT_IN_MCP_SERVERS, ...readMcpEntries(raw) };
-
   const servers = new Map<string, ValidMcpServerConfig>();
-  const namespaces = new Map<string, string>();
-  for (const [name, entry] of Object.entries(entries)) {
-    if (name.length > 64) {
-      throw new Error(`MCP server name "${name}" is too long; names must be at most 64 characters.`);
-    }
-    const result = validateMcpServerConfig(name, entry);
-    if (result.kind === "invalid") throw new Error(result.error);
-    const url = result.kind === "http" ? new URL(result.config.url) : undefined;
-    if (url?.protocol === "http:" && !isLoopbackHost(url.hostname)) {
-      throw new Error(
-        `MCP server "${name}": remote HTTP servers must use HTTPS; plain HTTP is allowed only on localhost.`,
-      );
-    }
-    if (result.kind === "stdio" && result.config.oauth !== undefined) {
-      throw new Error(`MCP server "${name}": OAuth is supported only for Streamable HTTP servers.`);
-    }
-    if (result.kind === "stdio" && result.config.env !== undefined) {
+  for (const [name, entry] of Object.entries(readMcpEntries(raw))) {
+    const server = parseMcpServer(name, entry);
+    if (server.kind === "stdio" && server.config.env !== undefined) {
       throw new Error(`MCP server "${name}": static stdio environment values are not supported.`);
     }
-    if (result.kind === "http" && result.config.headers !== undefined) {
+    if (server.kind === "http" && server.config.headers !== undefined) {
       throw new Error(`MCP server "${name}": static HTTP headers are not supported; use OAuth instead.`);
     }
-    if (result.config.enabled === false) continue;
-    if (name === "cloudflare" && url?.href !== CLOUDFLARE_MCP_URL) {
-      throw new Error(`MCP server "cloudflare" is reserved for ${CLOUDFLARE_MCP_URL}; use another name for custom servers.`);
-    }
-    if (name === "posthog" && url?.href !== POSTHOG_MCP_URL) {
-      throw new Error(`MCP server "posthog" is reserved for ${POSTHOG_MCP_URL}; use another name for custom servers.`);
-    }
-    const namespace = mcpNamespace(name);
-    const ambiguousWith = namespaces.get(namespace);
-    if (ambiguousWith) {
-      throw new Error(
-        `MCP server names "${ambiguousWith}" and "${name}" share a tool namespace; rename one server.`,
-      );
-    }
-    namespaces.set(namespace, name);
-    servers.set(name, result);
+    if (server.config.enabled === false) continue;
+    assertMcpNamespaceAvailable(name, servers.keys());
+    servers.set(name, server);
   }
   return servers;
 }
 
+/** A personal server lives in one user's worker, so it may use that user's own headers and environment. */
+export function parsePersonalMcpServer(name: string, entry: unknown): ValidMcpServerConfig {
+  // The gateway handles these sign-ins itself.
+  if (name === "google" || name === "github") {
+    throw new Error(`MCP server name "${name}" is reserved; use another name.`);
+  }
+  return parseMcpServer(name, entry);
+}
+
+export function assertMcpNamespaceAvailable(name: string, configured: Iterable<string>): void {
+  for (const other of configured) {
+    if (other === name) throw new Error(`MCP server name "${name}" is already in use.`);
+    if (mcpNamespace(other) === mcpNamespace(name)) {
+      throw new Error(`MCP server names "${other}" and "${name}" share a tool namespace; rename one server.`);
+    }
+  }
+}
+
+function parseMcpServer(name: string, entry: unknown): ValidMcpServerConfig {
+  if (!isMcpServerName(name)) {
+    throw new Error(`Invalid MCP server name "${name}"; use 1-64 letters, numbers, underscores, or hyphens.`);
+  }
+  const result = validateMcpServerConfig(name, entry);
+  if (result.kind === "invalid") throw new Error(result.error);
+  if (result.kind === "http") {
+    const url = new URL(result.config.url);
+    if (url.protocol === "http:" && !isLoopbackHost(url.hostname)) {
+      throw new Error(
+        `MCP server "${name}": remote HTTP servers must use HTTPS; plain HTTP is allowed only on localhost.`,
+      );
+    }
+  } else if (result.config.oauth !== undefined) {
+    throw new Error(`MCP server "${name}": OAuth is supported only for Streamable HTTP servers.`);
+  }
+  return result;
+}
 
 function isLoopbackHost(hostname: string): boolean {
   return hostname === "localhost" ||

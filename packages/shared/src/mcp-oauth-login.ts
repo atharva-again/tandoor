@@ -1,6 +1,8 @@
 import {
   completeMcpSignIn,
+  discoverOAuthServerInfo,
   startMcpSignIn,
+  type McpClientMetadataDocuments,
   type McpOAuthSettings,
   type OAuthChallenge,
 } from "@earendil-works/pi-mcp/oauth";
@@ -37,7 +39,31 @@ export type McpOAuthClient = {
   redirectUrl: string;
   settings: McpOAuthSettings;
   store: FileMcpOAuthStore;
+  /** Published documents that identify Tandoor. Providers that do not support them get a registration instead. */
+  clientMetadataDocuments?: McpClientMetadataDocuments;
 };
+
+/** Ask for a refreshable grant where the provider offers one, so users are not sent back to sign in every hour. */
+async function withOfflineAccess(
+  client: McpOAuthClient, challenge: OAuthChallenge | undefined, registeredScope: string | undefined,
+): Promise<McpOAuthSettings> {
+  const { serverUrl, settings } = client;
+  if (settings.scope !== undefined || settings.authServerMetadataUrl) return settings;
+  // Providers may reject scopes that a saved client was not registered for.
+  if (registeredScope !== undefined && !registeredScope.split(/\s+/).includes("offline_access")) return settings;
+  try {
+    const { resourceMetadata, authorizationServerMetadata } = await discoverOAuthServerInfo(serverUrl, {
+      ...(challenge?.resourceMetadataUrl ? { resourceMetadataUrl: challenge.resourceMetadataUrl } : {}),
+      signal: AbortSignal.timeout(10_000),
+    });
+    // Naming only offline_access would replace the provider's defaults, so leave those alone.
+    const scope = challenge?.scope || resourceMetadata?.scopes_supported?.join(" ");
+    if (!scope || !authorizationServerMetadata?.scopes_supported?.includes("offline_access")) return settings;
+    return { ...settings, scope: [...new Set([...scope.split(/\s+/), "offline_access"])].join(" ") };
+  } catch {
+    return settings; // Sign-in repeats discovery and reports the failure.
+  }
+}
 
 export async function startMcpOAuthLogin(
   client: McpOAuthClient,
@@ -59,7 +85,11 @@ export async function startMcpOAuthLogin(
         if (!challenge && !needsGrant) return { kind: "no_offer" };
       }
       await store.clearPending();
-      const result = await startMcpSignIn({ ...client, ...(challenge ? { challenge } : {}) });
+      const registered = grant?.clientInformation;
+      const registeredScope = registered && "scope" in registered ? registered.scope : undefined;
+      const result = await startMcpSignIn({
+        ...client, settings: await withOfflineAccess(client, challenge, registeredScope), ...(challenge ? { challenge } : {}),
+      });
       if (result.kind === "authorized") return result;
       await store.savePending({ authorization: result, expiresAt: Date.now() + MCP_LOGIN_TTL_MS });
       return { kind: "redirect", authorizationUrl: result.authorizationUrl, state: result.state };

@@ -1,6 +1,5 @@
 import type { McpLoginStart } from "@tandoor/shared/mcp-oauth-login";
 import type { WorkerClient } from "@tandoor/protocol";
-import type { McpSignInService } from "@tandoor/shared/mcp-config";
 import type { McpLoginIntent } from "@tandoor/shared/integration-connect";
 import { unary } from "../workers/worker-client.js";
 
@@ -20,7 +19,7 @@ export interface McpLoginBackend {
 /** Translate worker RPC responses at the boundary, not in the Telegram flow. */
 export function workerMcpLoginBackend(
   worker: WorkerClient,
-  serverName: Exclude<McpSignInService, "github">,
+  serverName: string,
 ): McpLoginBackend {
   return {
     async start(intent) {

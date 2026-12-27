@@ -29,7 +29,6 @@ export interface TandoorConfig {
   browser?: { apiKey: string; origin: string };
   sarvamTtsKeyFile?: string;
   mcpServersJson?: string;
-  mcpOAuthEnabled: boolean;
   mcpOAuthRedirectUri: string;
   /** Existing default/desktop Gog client, retained for previously connected accounts. */
   googleOAuthClientFile?: string;
@@ -119,11 +118,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
     browserUrl.pathname !== "/" || browserUrl.search || browserUrl.hash)) {
     errors.push("Configure TANDOOR_KERNEL_API_KEY and an HTTPS TANDOOR_BROWSER_ORIGIN without a path.");
   }
-  let mcpOAuthEnabled = false;
   try {
-    mcpOAuthEnabled = [...parseMcpServerConfigs(mcpServersJson).values()].some(
-      (server) => server.kind === "http",
-    );
+    parseMcpServerConfigs(mcpServersJson);
   } catch (error) {
     errors.push(error instanceof Error ? error.message : "TANDOOR_MCP_SERVERS_JSON is invalid.");
   }
@@ -168,7 +164,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TandoorConfig 
     ...(kernelApiKey && browserUrl ? { browser: { apiKey: kernelApiKey, origin: browserUrl.origin } } : {}),
     ...(sarvamTtsKeyFile ? { sarvamTtsKeyFile: resolve(sarvamTtsKeyFile) } : {}),
     ...(mcpServersJson ? { mcpServersJson } : {}),
-    mcpOAuthEnabled,
     mcpOAuthRedirectUri,
     ...(googleOAuthClientFile
       ? { googleOAuthClientFile: resolve(googleOAuthClientFile) }

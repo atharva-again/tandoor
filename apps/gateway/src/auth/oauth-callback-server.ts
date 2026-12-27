@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import type { TandoorConfig } from "@tandoor/shared/config";
+import { isMcpServerCallbackPath, MCP_CLIENT_LOGO_PATH, mcpClientMetadata } from "@tandoor/shared/mcp-client-metadata";
 import {
   GOOGLE_OAUTH_CALLBACK_PATH,
   GOOGLE_OAUTH_COMPLETE_PATH,
@@ -9,22 +10,11 @@ import {
   MCP_OAUTH_COMPLETE_PATH,
   MCP_OAUTH_OPEN_PATH,
 } from "@tandoor/shared/config";
-import { MCP_SIGN_IN_NAMES, type McpSignInService } from "@tandoor/shared/mcp-config";
+import { isMcpServerName, mcpServerDisplayName } from "@tandoor/shared/mcp-config";
 import type { BrowserApp } from "../browser/browser-app.js";
 
 const TANDOOR_LOGO_PATH = "/assets/tandoor-logo.png";
 const TANDOOR_SAD_LOGO_PATH = "/assets/tandoor-logo-sad-v2.png";
-const GOOGLE_PARTNER_LOGO = "google-logo.svg";
-const MCP_PARTNER_LOGOS = {
-  metakip: "metakip-logo.svg",
-  github: "github-logo.svg",
-  cloudflare: "cloudflare-logo.svg",
-  posthog: "posthog-logo.svg",
-} satisfies Record<McpSignInService, string>;
-
-function isMcpSignInService(service: string | null): service is McpSignInService {
-  return service !== null && Object.hasOwn(MCP_PARTNER_LOGOS, service);
-}
 
 type OAuthAssetRoute = {
   kind: "asset";
@@ -36,7 +26,7 @@ type OAuthAssetRoute = {
 type OAuthRequestRoute = OAuthAssetRoute | {
   kind: "google" | "mcp";
   action: "open" | "callback" | "complete";
-};
+} | { kind: "mcp"; action: "client"; document: Record<string, unknown> };
 
 function brandAsset(filename: string): URL {
   return new URL(import.meta.resolve(`@tandoor/brand/assets/${filename}`));
@@ -49,11 +39,17 @@ const OAUTH_ROUTES = new Map<string, OAuthRequestRoute>([
   [MCP_OAUTH_OPEN_PATH, { kind: "mcp", action: "open" }],
   [MCP_OAUTH_CALLBACK_PATH, { kind: "mcp", action: "callback" }],
   [MCP_OAUTH_COMPLETE_PATH, { kind: "mcp", action: "complete" }],
+  [MCP_CLIENT_LOGO_PATH, { kind: "asset", asset: brandAsset("apple-touch-icon.png"), contentType: "image/png" }],
   [TANDOOR_LOGO_PATH, { kind: "asset", asset: brandAsset("tandoor-logo.png"), contentType: "image/png" }],
   [TANDOOR_SAD_LOGO_PATH, { kind: "asset", asset: brandAsset("tandoor-logo-sad.png"), contentType: "image/png", cacheControl: "no-store" }],
 ]);
-for (const filename of [GOOGLE_PARTNER_LOGO, ...Object.values(MCP_PARTNER_LOGOS)]) {
-  OAUTH_ROUTES.set(`/assets/${filename}`, { kind: "asset", asset: brandAsset(filename), contentType: "image/svg+xml" });
+
+function oauthRoute(path: string, mcpRedirectUri: string): OAuthRequestRoute | undefined {
+  const route = OAUTH_ROUTES.get(path);
+  if (route) return route;
+  if (isMcpServerCallbackPath(path)) return { kind: "mcp", action: "callback" };
+  const document = mcpClientMetadata(path, mcpRedirectUri);
+  return document && { kind: "mcp", action: "client", document };
 }
 
 export type GoogleLoginSessionState = {
@@ -84,7 +80,6 @@ export interface OAuthCallbackOptions<T extends GoogleOAuthSession> {
     | "googleOAuthWebClientFile"
     | "googleOAuthRedirectUri"
     | "googleOAuthCallbackPort"
-    | "mcpOAuthEnabled"
     | "mcpOAuthRedirectUri"
   >;
   google: {
@@ -95,7 +90,7 @@ export interface OAuthCallbackOptions<T extends GoogleOAuthSession> {
   mcp: {
     completeLogin(url: URL): Promise<"success" | "failed">;
     getAuthorizationUrl(state: string): string | undefined;
-    getServerName(state: string): McpSignInService | undefined;
+    getServerName(state: string): string | undefined;
   };
 }
 
@@ -105,7 +100,6 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
   constructor(private readonly options: OAuthCallbackOptions<T>) {}
 
   async start(): Promise<void> {
-    if (!this.options.config.googleOAuthWebClientFile && !this.options.config.mcpOAuthEnabled && !this.options.browserApp) return;
     await this.options.browserApp?.prepare();
     const server = createServer((request, response) => {
       void this.handleRequest(request, response).catch(() => {
@@ -139,7 +133,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     try {
       const path = new URL(requestTarget, "http://callback.invalid").pathname;
       if (await this.options.browserApp?.handle(request, response, path)) return;
-      route = OAUTH_ROUTES.get(path);
+      route = oauthRoute(path, this.options.config.mcpOAuthRedirectUri);
     } catch {
       this.respondFailure(response, requestTarget);
       return;
@@ -180,12 +174,16 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
       await this.sendLogo(response, route);
       return;
     }
+    if (route.kind === "mcp" && route.action === "client") {
+      response.writeHead(200, {
+        "Content-Type": "application/json",
+        "Cache-Control": "public, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+      }).end(JSON.stringify(route.document));
+      return;
+    }
     if (route.kind === "mcp" && route.action === "complete") {
-      this.sendMcpCompletePage(
-        response,
-        url.searchParams.get("result"),
-        url.searchParams.get("service"),
-      );
+      this.sendCompletePage(response, url.searchParams.get("result"), url.searchParams.get("service"));
       return;
     }
     if (route.kind === "mcp" && route.action === "open") {
@@ -224,7 +222,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
       return;
     }
     if (route.action === "complete") {
-      this.sendCompletePage(response, url.searchParams.get("result"));
+      this.sendCompletePage(response, url.searchParams.get("result"), "google");
       return;
     }
     if (route.action === "open") {
@@ -319,7 +317,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
   private redirectMcpResult(
     response: ServerResponse,
     result: "success" | "failed",
-    serverName?: McpSignInService,
+    serverName?: string,
   ): void {
     const location = new URL(MCP_OAUTH_COMPLETE_PATH, this.options.config.mcpOAuthRedirectUri);
     location.searchParams.set("result", result);
@@ -336,51 +334,13 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     if (response.headersSent) return;
     let route: OAuthRequestRoute | undefined;
     try {
-      route = OAUTH_ROUTES.get(new URL(requestTarget, "http://callback.invalid").pathname);
+      route = oauthRoute(new URL(requestTarget, "http://callback.invalid").pathname, this.options.config.mcpOAuthRedirectUri);
     } catch {
       route = undefined;
     }
     if (route?.kind === "mcp") this.redirectMcpResult(response, "failed");
     else if (route?.kind === "google") this.redirectResult(response, "failed");
     else response.writeHead(404, { "Cache-Control": "no-store" }).end("Not found.");
-  }
-
-  private sendMcpCompletePage(
-    response: ServerResponse,
-    result: string | null,
-    service: string | null,
-  ): void {
-    const success = result === "success";
-    if (isMcpSignInService(service)) {
-      const name = MCP_SIGN_IN_NAMES[service];
-      this.sendOAuthCompletePage(response, {
-        title: null,
-        failed: !success,
-        partner: { name, logo: `/assets/${MCP_PARTNER_LOGOS[service]}` },
-        message: success
-          ? `${name} connected successfully to Tandoor.`
-          : `Tandoor couldn’t connect ${name}.`,
-        next: success
-          ? "You can safely return to Telegram."
-          : `Return to Telegram and try /login_${service} again.`,
-      });
-      return;
-    }
-
-    const safeServiceName = service && /^[A-Za-z0-9_-]{1,64}$/.test(service) ? service : undefined;
-    const serviceName = safeServiceName
-      ? `${safeServiceName.charAt(0).toUpperCase()}${safeServiceName.slice(1)}`
-      : "MCP service";
-    this.sendOAuthCompletePage(response, {
-      title: null,
-      failed: !success,
-      message: success
-        ? `${serviceName} connected successfully to Tandoor.`
-        : `Tandoor wasn’t able to finish connecting ${serviceName}.`,
-      next: success
-        ? "You can safely return to Telegram."
-        : "Return to Telegram and start the sign-in again.",
-    });
   }
 
   private async sendLogo(
@@ -397,44 +357,13 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     }).end(image);
   }
 
-  private sendCompletePage(response: ServerResponse, result: string | null): void {
-    const state =
-      result === "success"
-        ? {
-            title: null,
-            failed: false,
-            message: "Your Google account is now connected to Tandoor.",
-            next: "You can safely return to Telegram.",
-          }
-        : result === "processing"
-          ? {
-              title: "Finishing sign-in",
-              failed: false,
-              message: "Google has returned you to Tandoor.",
-              next: "Check Telegram in a moment for the final status.",
-            }
-          : {
-              title: null,
-              failed: true,
-              message: "Tandoor wasn’t able to finish connecting your Google account.",
-              next: "Return to Telegram and start again.",
-            };
-    this.sendOAuthCompletePage(response, {
-      ...state,
-      partner: { name: "Google", logo: `/assets/${GOOGLE_PARTNER_LOGO}` },
-    });
-  }
-
-  private sendOAuthCompletePage(
-    response: ServerResponse,
-    state: {
-      title: string | null;
-      failed: boolean;
-      partner?: { name: "Google" | (typeof MCP_SIGN_IN_NAMES)[McpSignInService]; logo: string };
-      message: string;
-      next: string;
-    },
-  ): void {
+  private sendCompletePage(response: ServerResponse, result: string | null, service: string | null): void {
+    const name = isMcpServerName(service) ? mcpServerDisplayName(service) : "your account";
+    const state = result === "success"
+      ? { failed: false, message: `Tandoor is now connected to ${name}.`, next: "You can safely return to Telegram." }
+      : result === "processing"
+        ? { failed: false, message: `Tandoor is still connecting to ${name}.`, next: "Check Telegram in a moment for the final status." }
+        : { failed: true, message: `Tandoor couldn’t connect to ${name}.`, next: "Return to Telegram and start the sign-in again." };
     const logo = state.failed ? TANDOOR_SAD_LOGO_PATH : TANDOOR_LOGO_PATH;
     const body = `<!doctype html>
 <html lang="en">
@@ -442,7 +371,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="color-scheme" content="light dark">
-    <title>${state.title ? `${state.title} · ` : ""}Tandoor</title>
+    <title>Tandoor</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -472,47 +401,18 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
       padding: 42px 0 64px;
       overflow-wrap: anywhere;
     }
-      h1 {
-      margin: 0 0 16px;
-      font-size: 2em;
-        font-weight: 640;
-      letter-spacing: -0.055em;
-      line-height: 1.25;
-      }
       .logo {
       display: block;
       width: 128px;
       height: auto;
       margin: 0 0 24px;
       }
-      .brand-lockup {
-        display: flex;
-        align-items: flex-end;
-        gap: 20px;
-        margin: 0 0 28px;
-      }
-      .brand-lockup img { width: 112px; height: 112px; object-fit: contain; }
-      .brand-lockup .logo { width: 140px; height: 140px; margin: 0; }
-      .brand-arrow {
-        align-self: center;
-        color: var(--muted);
-        font-size: 2rem;
-        font-weight: 300;
-        line-height: 1;
-      }
-      @media (prefers-color-scheme: dark) {
-        .partner-logo[src="/assets/${MCP_PARTNER_LOGOS.metakip}"],
-        .partner-logo[src="/assets/${MCP_PARTNER_LOGOS.github}"] { filter: invert(1); }
-      }
     p { margin: 0 0 16px; }
     </style>
   </head>
   <body>
   <main>
-    ${state.partner
-      ? `<div class="brand-lockup"><img class="partner-logo" src="${state.partner.logo}" width="112" height="112" alt="${state.partner.name}"><span class="brand-arrow" aria-hidden="true">${state.failed ? "⇢" : "→"}</span><img class="logo" src="${logo}" width="112" height="112" alt="Tandoor"></div>`
-      : `<img class="logo" src="${logo}" width="128" height="128" alt="Tandoor">`}
-    ${state.title ? `<h1>${state.title}</h1>` : ""}
+    <img class="logo" src="${logo}" width="128" height="128" alt="Tandoor">
     <p>${state.message}</p>
     <p>${state.next}</p>
     </main>

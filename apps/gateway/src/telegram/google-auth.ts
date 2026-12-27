@@ -25,7 +25,7 @@ import {
 import type { TelegramUI } from "./ui.js";
 import { unary, type ConnectWorker } from "../workers/worker-client.js";
 import type { TelegramLoginCoordinator } from "./login-coordinator.js";
-import { publishSignInMessage, SignInMessageNotConfirmed, type TelegramSignInRecovery } from "./sign-in-recovery.js";
+import { publishSignInMessage, replaceSignInMessage, SignInMessageNotConfirmed, type TelegramSignInRecovery } from "./sign-in-recovery.js";
 import { classifyTelegramSendFailure, withTelegramDeadline } from "./send-policy.js";
 import { startCommandDraft, startTyping, type UpdateCommandDraft } from "./response-presenter.js";
 
@@ -137,8 +137,8 @@ export class TelegramGoogleAuth {
         return "failed";
       }
       this.removeGoogleLogin(login);
-      await this.updateGoogleLoginStatus(
-        login,
+      await replaceSignInMessage(
+        this.gateway.bot.api, login.authChatId, login.statusMessageId,
         [
           "Google Account Connected",
           "",
@@ -222,8 +222,8 @@ export class TelegramGoogleAuth {
       }
       if (result.status === "completed") {
         this.removeGoogleLogin(login);
-        await this.updateGoogleLoginStatus(
-          login,
+        await replaceSignInMessage(
+          this.gateway.bot.api, login.authChatId, login.statusMessageId,
           `Google Account Connected\n\nAccount: ${state.email}`,
         );
         return "success";
@@ -653,8 +653,8 @@ export class TelegramGoogleAuth {
       }
       if (result.status === "completed") {
         this.removeGoogleLogin(login);
-        await this.updateGoogleLoginStatus(
-          login,
+        await replaceSignInMessage(
+          this.gateway.bot.api, login.authChatId, login.statusMessageId,
           `Google Account Connected\n\nAccount: ${state.email}`,
         );
         return;

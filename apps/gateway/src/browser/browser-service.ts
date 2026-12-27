@@ -12,7 +12,7 @@ import { BrowserAuthStore, canRetrySignIn, type BrowserAccount, type BrowserSign
 import { browserWorkspace, publicBrowserUrl } from "./browser-policy.js";
 import { safeBrowserFilename } from "@tandoor/shared/browser-filename";
 import { browserSignInCopy } from "./browser-sign-in-copy.js";
-import { publishSignInMessage, retireSignInMessage, SignInMessageNotConfirmed, signInRetryText } from "../telegram/sign-in-recovery.js";
+import { publishSignInMessage, replaceSignInMessage, retireSignInMessage, SignInMessageNotConfirmed, signInRetryText } from "../telegram/sign-in-recovery.js";
 import type { TelegramUI } from "../telegram/ui.js";
 
 const BROWSER_IDLE_MS = 5 * 60_000;
@@ -646,7 +646,7 @@ export class BrowserService {
           return;
         }
       } else if (!account || account.disconnecting || fresh.state !== "connected" || fresh.delivered) return;
-      await retireSignInMessage(this.ui.bot.api, Number(fresh.owner), fresh.message_id ?? undefined,
+      await replaceSignInMessage(this.ui.bot.api, Number(fresh.owner), fresh.message_id ?? undefined,
         `Signed in to ${fresh.host}. Tell me what you’d like me to do next.`);
       this.auth.delivered(login.id);
     });

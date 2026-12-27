@@ -1,6 +1,5 @@
 import type { Api } from "grammy";
 import type { InlineKeyboardMarkup } from "grammy/types";
-import type { McpSignInService } from "@tandoor/shared/mcp-config";
 import type { TelegramMessageIdentity } from "@tandoor/shared/scope";
 import { classifyTelegramSendFailure, messageNotEditable, messageNotModified, telegramBadRequest, withTelegramDeadline } from "./send-policy.js";
 import type { TelegramUI } from "./ui.js";
@@ -51,10 +50,24 @@ export async function retireSignInMessage(
   }
 }
 
-type OAuthRetryProvider = "google" | McpSignInService;
+/** Report a sign-in result as a new message, then delete the sign-in message it replaces. */
+export async function replaceSignInMessage(
+  api: Api, chatId: number, messageId: number | undefined, text: string,
+): Promise<void> {
+  try {
+    await publishSignInMessage(api, chatId, undefined, text, { inline_keyboard: [] });
+  } catch {
+    // The new message may not have arrived, so show the result on the old one instead of deleting it.
+    await retireSignInMessage(api, chatId, messageId, text);
+    return;
+  }
+  if (messageId === undefined) return;
+  await withTelegramDeadline((signal) => api.deleteMessage(chatId, messageId, signal))
+    .catch(() => retireSignInMessage(api, chatId, messageId, text));
+}
 
 type Retry = {
-  provider: OAuthRetryProvider;
+  provider: string;
   identity: TelegramMessageIdentity;
   at: number;
   messageId?: number;
@@ -68,9 +81,9 @@ export class TelegramSignInRecovery {
 
   constructor(private readonly ui: TelegramUI) {}
 
-  forget(owner: number, provider: OAuthRetryProvider): void { this.offers.delete(`${owner}:${provider}`); }
+  forget(owner: number, provider: string): void { this.offers.delete(`${owner}:${provider}`); }
 
-  async show(identity: TelegramMessageIdentity, provider: OAuthRetryProvider, messageId: number | undefined,
+  async show(identity: TelegramMessageIdentity, provider: string, messageId: number | undefined,
     title: string, resume: Retry["resume"],
   ): Promise<void> {
     const key = `${identity.senderId}:${provider}`;
@@ -95,12 +108,12 @@ export class TelegramSignInRecovery {
     await retry.ready;
   }
 
-  retryTargets(owner: number): OAuthRetryProvider[] {
+  retryTargets(owner: number): string[] {
     return [...this.offers.values()].filter((retry) => retry.identity.senderId === owner && this.valid(retry))
       .map(({ provider }) => provider);
   }
 
-  async retry(owner: number, provider: OAuthRetryProvider) {
+  async retry(owner: number, provider: string) {
     const key = `${owner}:${provider}`;
     const retry = this.offers.get(key);
     return retry ? this.use(key, retry) : "not_found" as const;
@@ -118,8 +131,12 @@ export class TelegramSignInRecovery {
         if (!this.offers.has(key)) this.offers.set(key, retry);
         return "not_sent";
       }
+      if (outcome === "connected") {
+        void replaceSignInMessage(this.ui.bot.api, retry.identity.chatId, retry.messageId,
+          "You’re already connected. No new sign-in is needed.");
+        return "presented";
+      }
       const retirementText = {
-        connected: "You’re already connected. No new sign-in is needed.",
         email_requested: "This sign-in attempt timed out. Follow the message below to send your account email address.",
         sent: "This sign-in attempt timed out. I sent a new sign-in link below. Use that one.",
       }[outcome];

@@ -18,7 +18,7 @@ export class FileMcpOAuthStore implements McpOAuthServerStore {
   private readonly signInLockPath: string;
 
   constructor(
-    private readonly path: string,
+    readonly path: string,
     private readonly configuredClient?: { serverUrl: string; information: OAuthClientInformationFull },
   ) {
     this.pendingPath = `${path}.pending`;
@@ -38,6 +38,13 @@ export class FileMcpOAuthStore implements McpOAuthServerStore {
     // The deployment's OAuth client secret must not be copied into per-user OAuth state.
     const { clientInformation: _clientInformation, ...userState } = state;
     return this.write(this.path, userState);
+  }
+
+  /** Waits for a sign-in or token refresh in progress, which would otherwise save its tokens afterwards. */
+  async delete(): Promise<void> {
+    await this.withSignInLock(() => this.withRefreshLock(async () => {
+      await Promise.all([rm(this.path, { force: true }), this.clearPending()]);
+    }));
   }
 
   async withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -69,6 +76,8 @@ export class FileMcpOAuthStore implements McpOAuthServerStore {
       return JSON.parse(await readFile(path, "utf8")) as T;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      // JSON parse errors may quote the credential file.
+      if (error instanceof SyntaxError) throw new Error("Saved MCP sign-in data is invalid.");
       throw error;
     }
   }
