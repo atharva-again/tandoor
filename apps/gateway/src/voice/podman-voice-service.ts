@@ -185,14 +185,15 @@ export class PodmanVoiceService {
       ...(secret ? ["--secret", secret.mount] : ["--env", "TANDOOR_STT_DATABASE=/tandoor/stt-data/jobs.sqlite3"]),
     ];
     const configHash = createHash("sha256").update(JSON.stringify([...args, image])).digest("hex");
-    if (await podman.running(name) && await podman.matchesImageId(name, imageId, configHash)) {
+    if (await podman.running(name) && await podman.matchesImageId(name, imageId, configHash) &&
+      await podman.portIsOpen(name, "8000/tcp")) {
       await this.retireLegacyJobs();
     } else {
       signal.throwIfAborted();
       // New requests must join reconciliation once the replacement starts.
       await this.removeContainer();
       signal.throwIfAborted();
-      await podman.run(["run", "--detach", "--name", name, "--label", `io.tandoor.config-hash=${configHash}`, ...args, imageId]);
+      await podman.runDetached(["--name", name, "--label", `io.tandoor.config-hash=${configHash}`, ...args, imageId]);
     }
     const url = `http://127.0.0.1:${await podman.hostPort(name, "8000/tcp")}`;
     await waitForVoiceHttp(url, name, signal);
