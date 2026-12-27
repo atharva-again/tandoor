@@ -51,6 +51,22 @@ export async function retireSignInMessage(
   }
 }
 
+/** Report a sign-in result as a new message, then delete the sign-in message it replaces. */
+export async function replaceSignInMessage(
+  api: Api, chatId: number, messageId: number | undefined, text: string,
+): Promise<void> {
+  try {
+    await publishSignInMessage(api, chatId, undefined, text, { inline_keyboard: [] });
+  } catch {
+    // The new message may not have arrived, so show the result on the old one instead of deleting it.
+    await retireSignInMessage(api, chatId, messageId, text);
+    return;
+  }
+  if (messageId === undefined) return;
+  await withTelegramDeadline((signal) => api.deleteMessage(chatId, messageId, signal))
+    .catch(() => retireSignInMessage(api, chatId, messageId, text));
+}
+
 type OAuthRetryProvider = "google" | McpSignInService;
 
 type Retry = {
@@ -118,8 +134,12 @@ export class TelegramSignInRecovery {
         if (!this.offers.has(key)) this.offers.set(key, retry);
         return "not_sent";
       }
+      if (outcome === "connected") {
+        void replaceSignInMessage(this.ui.bot.api, retry.identity.chatId, retry.messageId,
+          "You’re already connected. No new sign-in is needed.");
+        return "presented";
+      }
       const retirementText = {
-        connected: "You’re already connected. No new sign-in is needed.",
         email_requested: "This sign-in attempt timed out. Follow the message below to send your account email address.",
         sent: "This sign-in attempt timed out. I sent a new sign-in link below. Use that one.",
       }[outcome];
