@@ -23,13 +23,22 @@ export class TelegramMessageHandler {
     inbox: TelegramInbox;
   }) {}
 
-  async handleBrowserHandoff(owner: string, id: string, text: string): Promise<void> {
+  handleBrowserHandoff(owner: string, id: string, text: string): Promise<void> {
+    return this.acceptEvent(owner, browserEventTask(owner, id), "Tandoor Browser", text);
+  }
+
+  /** Continue the request that was waiting for this sign-in, without the user having to ask again. */
+  handleIntegrationConnected(owner: string, id: string, text: string): Promise<void> {
+    return this.acceptEvent(owner, `telegram:${owner}:connected:${id}`, "Tandoor Sign-In", text);
+  }
+
+  private async acceptEvent(owner: string, requestId: string, senderName: string, text: string): Promise<void> {
     const { ui, inbox } = this.options;
     const identity = { chatId: Number(owner), senderId: Number(owner), chatType: "private" as const };
     if (!ui.isAllowed(identity)) return;
     await inbox.accept({
-      conversationKey: conversationKey(identity), requestId: browserEventTask(owner, id),
-      text, attachments: [], senderId: owner, senderName: "Tandoor Browser", chatId: owner,
+      conversationKey: conversationKey(identity), requestId,
+      text, attachments: [], senderId: owner, senderName, chatId: owner,
       channel: "telegram", timestampMs: Date.now(),
     }, identity);
   }

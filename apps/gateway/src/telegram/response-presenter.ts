@@ -49,7 +49,7 @@ export class TelegramResponsePresenter {
     private readonly chatId: number,
     private readonly draftId: number,
     private readonly signal: AbortSignal,
-    private readonly shouldPresent: () => boolean,
+    private readonly shouldPresent: () => Promise<boolean>,
   ) {}
 
   start(): void {
@@ -78,7 +78,7 @@ export class TelegramResponsePresenter {
 
   private sendDraft(initial = false): void {
     this.pending = this.pending.then(async () => {
-      if (this.stopped || !this.shouldPresent()) return;
+      if (this.stopped || !await this.shouldPresent()) return;
       const { api } = this.ui.bot;
       const text = this.latest;
       // Empty text requests Telegram's native animation, not a literal ellipsis.

@@ -4,6 +4,7 @@ import {
   McpClient,
   McpSessionExpiredError,
   mcpNamespace,
+  mcpServerSummary,
   StdioTransport,
   StreamableHttpTransport,
   normalizeMcpInputSchema,
@@ -25,7 +26,15 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { hostedGitHubServer, METAKIP_MCP_URL, parseMcpServerConfigs, type HttpMcpServerConfig, type ValidMcpServerConfig } from "@tandoor/shared/mcp-config";
+import {
+  assertMcpNamespaceAvailable,
+  hostedGitHubServer,
+  mcpServerDisplayName,
+  parseMcpServerConfigs,
+  parsePersonalMcpServer,
+  type HttpMcpServerConfig,
+  type ValidMcpServerConfig,
+} from "@tandoor/shared/mcp-config";
 import type { McpLoginIntent } from "@tandoor/shared/integration-connect";
 import {
   cancelMcpOAuthLogin,
@@ -39,24 +48,53 @@ import {
 } from "@tandoor/shared/mcp-oauth-login";
 import { FileMcpOAuthStore, mcpOAuthStorePath } from "@tandoor/shared/mcp-oauth-store";
 import type { WorkerConfig } from "../../config.js";
+import { readPersonalMcpServers, writePersonalMcpServers } from "./personal-servers.js";
 
 function httpOAuthClient(
-  dataDir: string, name: string, config: McpHttpServerConfig, redirectUrl: string,
+  dataDir: string, name: string, config: McpHttpServerConfig, redirectUrl: string, personal: boolean,
 ): McpOAuthClient {
   const { authServerMetadataUrl, ...oauth } = config.oauth ?? {};
   const settings: McpOAuthSettings = {
     ...oauth,
     ...(authServerMetadataUrl ? { authServerMetadataUrl: new URL(authServerMetadataUrl) } : {}),
   };
-  const path = mcpOAuthStorePath(dataDir, name, config.url);
-  return { serverUrl: config.url, clientName: "Tandoor", redirectUrl, settings, store: new FileMcpOAuthStore(path) };
+  // A personal grant belongs to one exact OAuth setup, so a changed client or scope starts without the
+  // old token, and an operator server that later takes the same name and URL cannot inherit it.
+  const owner = personal ? `personal\0${name}\0${JSON.stringify(config.oauth ?? {})}` : name;
+  const path = mcpOAuthStorePath(dataDir, owner, config.url);
+  return {
+    serverUrl: config.url, clientName: "Tandoor", redirectUrl, settings, store: new FileMcpOAuthStore(path),
+  };
+}
+
+/** A header that looks like a credential replaces OAuth, unless the entry also asks for OAuth. */
+function usesOAuth(config: McpHttpServerConfig): boolean {
+  return config.oauth !== undefined ||
+    !Object.keys(config.headers ?? {}).some((name) => /auth|key|token|secret|cookie|password/i.test(name));
 }
 
 const MCP_STARTUP_TIMEOUT_MS = 10_000;
 const MCP_STARTUP_ATTEMPTS = 2;
 const DEFAULT_MCP_TOOL_TIMEOUT_SECONDS = 60;
+const MAX_SERVER_SUMMARY_LENGTH = 300;
+const MAX_SERVER_INSTRUCTIONS_LENGTH = 10_000;
 const MCP_RECONNECT_INITIAL_DELAY_MS = 5_000;
 const MCP_RECONNECT_MAX_DELAY_MS = 5 * 60_000;
+/** Allows a stdio server's first `npx` run to download its package. */
+const PERSONAL_STDIO_STARTUP_TIMEOUT_MS = 60_000;
+
+interface McpRegistry {
+  install(extension: Extension): void;
+  uninstall(extension: Extension): void;
+}
+
+interface AddedMcpServer {
+  signInRequired: boolean;
+  toolCount: number;
+  replaced: boolean;
+  /** Puts back what was there before, for when the new server turns out to be unusable. */
+  undo(): Promise<void>;
+}
 
 interface McpExtensionOptions {
   dataDir: string;
@@ -65,6 +103,13 @@ interface McpExtensionOptions {
   github?: { server: HttpMcpServerConfig; authProvider: AuthProvider };
   recordLoginChallenge: (serverName: string, challenge: McpLoginChallenge) => void;
   onConnectionClosed?: (serverName: string, client: McpClient) => void;
+}
+
+interface McpServerSummary {
+  name: string;
+  personal: boolean;
+  status: "connected" | "sign_in_required" | "connecting" | "unavailable" | "skipped_invalid_or_conflicting";
+  target?: string;
 }
 
 type McpServerHandle = {
@@ -78,9 +123,14 @@ type McpServerHandle = {
 
 type McpDiscovery =
   | { kind: "connected"; client: McpClient; tools: Tool[] }
-  | { kind: "failed"; error: unknown };
+  | { kind: "failed"; error: unknown; stderr?: string };
 
+/** The only record of an active server: its configuration, owner, and current connection. */
 interface McpServerLifecycle {
+  readonly server: ValidMcpServerConfig;
+  readonly personal: boolean;
+  /** Aborted on removal or shutdown, so neither waits for a slow connection attempt. */
+  readonly abort: AbortController;
   generation: number;
   phase: "ready" | "transitioning" | "closed";
   needsReconcile: boolean;
@@ -104,15 +154,18 @@ export class McpRuntime {
   private readonly servers = new Map<string, McpServerLifecycle>();
   private readonly challenges = new Map<string, McpLoginChallenge & { loginState?: string }>();
   private readonly options: McpExtensionOptions;
+  private personalServerTransition: Promise<void> = Promise.resolve();
+  private closed = false;
 
   private constructor(
     private readonly config: WorkerConfig,
-    private readonly registry: { install(extension: Extension): void },
-    private readonly serverConfigs: Map<string, ValidMcpServerConfig>,
+    private readonly registry: McpRegistry,
+    /** What mcp-servers.json holds, including entries skipped at startup. */
+    private readonly savedServers: Map<string, unknown>,
+    githubServer: HttpMcpServerConfig | undefined,
     workspaceRoot: string,
     githubAuth: AuthProvider,
   ) {
-    const githubServer = hostedGitHubServer(serverConfigs);
     this.options = {
       dataDir: config.dataDir,
       workspaceRoot,
@@ -127,38 +180,43 @@ export class McpRuntime {
 
   static async install(
     config: WorkerConfig,
-    registry: { install(extension: Extension): void },
+    registry: McpRegistry,
     workspaceRoot: string,
     githubAuth: AuthProvider,
   ): Promise<McpRuntime> {
-    const serverConfigs = parseMcpServerConfigs(config.mcpServersJson);
-    const runtime = new McpRuntime(config, registry, serverConfigs, workspaceRoot, githubAuth);
-    const { options } = runtime;
+    const servers = parseMcpServerConfigs(config.mcpServersJson);
+    const githubServer = hostedGitHubServer(servers);
+    const personalNames = new Set<string>();
+    const savedServers = await readPersonalMcpServers(config.dataDir);
+    for (const [name, entry] of savedServers) {
+      try {
+        const server = parsePersonalMcpServer(name, entry);
+        assertMcpNamespaceAvailable(name, servers.keys());
+        servers.set(name, server);
+        personalNames.add(name);
+      } catch (error) {
+        // An operator can later claim a name. That must not stop this user's worker from starting.
+        console.warn(`Skipping personal MCP server "${name}": ${failureMessage(error)}`);
+      }
+    }
+    const runtime = new McpRuntime(config, registry, savedServers, githubServer, workspaceRoot, githubAuth);
     // GitHub discovery must wait for the gateway to attach the token channel.
-    const initialized = await Promise.all([...serverConfigs].map(([name, server]) =>
-      server === options.github?.server
-        ? serverHandle(name, server, options, { kind: "deferred" })
-        : runtime.openServer(name, server),
-    ));
+    const initialized = await Promise.all([...servers].map(async ([name, server]) => ({
+      server,
+      handle: server === githubServer || (server.kind === "stdio" && personalNames.has(name))
+        ? serverHandle(name, server, runtime.options, { kind: "deferred" })
+        : await runtime.openServer(name, server, personalNames.has(name)),
+    })));
     try {
-      for (const server of initialized) {
-        registry.install(server.extension);
-        runtime.servers.set(server.name, {
-          generation: 0,
-          phase: "ready",
-          needsReconcile: false,
-          current: server,
-          transition: Promise.resolve(),
-          retryAttempt: 0,
-        });
-        if (server.error !== undefined) runtime.logFailure(server.name, server.error);
-        if (server.retryable && server.client?.connectionState !== "connected") {
-          runtime.scheduleReconnect(server.name, server.client);
-        }
+      for (const { server, handle } of initialized) {
+        const personal = personalNames.has(handle.name);
+        runtime.attachServer(handle, server, personal);
+        // These may take as long as an npx download; do not hold up the worker.
+        if (personal && server.kind === "stdio") runtime.connectInBackground(handle.name);
       }
       return runtime;
     } catch (error) {
-      await Promise.allSettled(initialized.map((server) => server.close()));
+      await Promise.allSettled(initialized.map(({ handle }) => handle.close()));
       throw new Error("Could not install worker MCP extensions.", { cause: error });
     }
   }
@@ -168,10 +226,8 @@ export class McpRuntime {
       const client = this.workerOAuthClient(serverName);
       const request = this.challenges.get(serverName);
       const result = await startMcpOAuthLogin(client, intent, {
-        // These official endpoints can start sign-in without a prior auth challenge.
-        offerWithoutGrant: serverName === "cloudflare" ||
-          serverName === "posthog" ||
-          client.serverUrl === METAKIP_MCP_URL,
+        // Discovery without a grant already recorded a challenge if the server needs one.
+        offerWithoutGrant: false,
         request,
       });
       if (result.kind === "authorized") {
@@ -183,6 +239,204 @@ export class McpRuntime {
       }
       return result;
     });
+  }
+
+  /** Add or replace a personal server. It is saved only once it answers, with tools or a sign-in challenge. */
+  async addServer(name: string, entry: unknown, signal?: AbortSignal): Promise<AddedMcpServer> {
+    return this.withPersonalServers(async () => {
+      signal?.throwIfAborted();
+      const server = parsePersonalMcpServer(name, entry);
+      const previous = this.servers.get(name);
+      const previousEntry = this.savedServers.get(name);
+      if (previous && !previous.personal) {
+        throw new Error(`MCP server "${name}" is configured by the Tandoor operator; use another name.`);
+      }
+      assertMcpNamespaceAvailable(name, [...this.servers.keys()].filter((other) => other !== name));
+
+      // Until this connection is accepted, its challenges must not touch the server it may replace.
+      let accepted = false;
+      let challenge: McpLoginChallenge | undefined;
+      const options: McpExtensionOptions = {
+        ...this.options,
+        recordLoginChallenge: (serverName, next) => {
+          if (accepted) this.options.recordLoginChallenge(serverName, next);
+          else challenge = latestMcpLoginChallenge(challenge, next);
+        },
+      };
+      // Two copies of one stdio server can fight over a port or a lock file, so stop the old one first.
+      const old = previous?.server;
+      const restoreOld = old?.kind === "stdio" && server.kind === "stdio" ? () => this.reattachServer(name, old) : undefined;
+      if (restoreOld) await this.detachServer(name);
+
+      const discovery = await discoverServer(name, server, options, true, signal);
+      const signInRequired = discovery.kind === "failed" && discovery.error instanceof McpOAuthAuthorizationRequiredError;
+      if (discovery.kind === "failed" && !signInRequired) {
+        restoreOld?.();
+        signal?.throwIfAborted();
+        const detail = [failureMessage(discovery.error), discovery.stderr].filter(Boolean).join("\n");
+        throw new Error(`Could not connect to MCP server "${name}", so this configuration was not saved: ${detail}`);
+      }
+      const handle = serverHandle(name, server, options, discovery);
+      try {
+        signal?.throwIfAborted();
+        await this.saveEntry(name, server.config);
+      } catch (error) {
+        await handle.close();
+        restoreOld?.();
+        throw error;
+      }
+      await this.detachServer(name);
+      if (this.closed) {
+        await handle.close();
+        throw new Error("The worker is shutting down.");
+      }
+      accepted = true;
+      if (challenge) this.challenges.set(name, challenge);
+      this.attachServer(handle, server, true);
+      const oldGrant = this.personalGrantStore(name, old);
+      const newGrant = this.personalGrantStore(name, server);
+      const replacedGrant = oldGrant?.path === newGrant?.path ? undefined : oldGrant;
+      const replacedTokens = await replacedGrant?.load().catch(() => undefined);
+      if (replacedGrant) await this.forgetGrant(name, replacedGrant);
+      const undo = () => this.withPersonalServers(async () => {
+        if (this.closed || this.servers.get(name)?.server !== server) return;
+        await this.saveEntry(name, previousEntry);
+        await this.detachServer(name);
+        if (newGrant && newGrant.path !== oldGrant?.path) await this.forgetGrant(name, newGrant);
+        if (replacedGrant && replacedTokens) await replacedGrant.save(replacedTokens);
+        if (old) this.reattachServer(name, old);
+      });
+      return {
+        undo,
+        signInRequired,
+        toolCount: discovery.kind === "connected" ? discovery.tools.length : 0,
+        replaced: previous !== undefined,
+      };
+    });
+  }
+
+  /** Resolves to whether an active server was removed, rather than an entry skipped at startup. */
+  async removeServer(name: string): Promise<boolean> {
+    return this.withPersonalServers(async () => {
+      if (!this.savedServers.has(name)) throw new Error(`"${name}" is not a personal MCP server.`);
+      const entry = this.savedServers.get(name);
+      await this.saveEntry(name, undefined);
+      const active = this.servers.get(name)?.personal === true;
+      if (active) await this.detachServer(name);
+      let server: ValidMcpServerConfig | undefined;
+      try {
+        server = parsePersonalMcpServer(name, entry);
+      } catch {
+        // An entry that was never valid under this name has no grant to find.
+      }
+      const grant = this.personalGrantStore(name, server);
+      if (grant) await this.forgetGrant(name, grant);
+      return active;
+    });
+  }
+
+  /** People and models use display names; server keys are case-sensitive. */
+  resolveServerName(name: string): string {
+    if (this.servers.has(name)) return name;
+    const wanted = name.trim().toLowerCase();
+    const keys = [...this.servers.keys()];
+    return keys.find((key) => key.toLowerCase() === wanted) ??
+      keys.find((key) => mcpServerDisplayName(key).toLowerCase() === wanted) ?? wanted;
+  }
+
+  /** Omits headers, environment, arguments, URL paths, and query strings, which can hold credentials. */
+  listServers(): McpServerSummary[] {
+    const active = [...this.servers].map(([name, { server, personal, current }]): McpServerSummary => ({
+      name,
+      personal,
+      status: connectionStatus(current),
+      target: server.kind === "http" ? new URL(server.config.url).origin : server.config.command,
+    }));
+    const skipped = [...this.savedServers.keys()].filter((name) => !this.servers.get(name)?.personal)
+      .map((name): McpServerSummary => ({ name, personal: true, status: "skipped_invalid_or_conflicting" }));
+    return [...active, ...skipped];
+  }
+
+  private activeServer(name: string): McpServerLifecycle {
+    const lifecycle = this.servers.get(name);
+    if (!lifecycle) throw new Error(`MCP server "${name}" is not configured.`);
+    return lifecycle;
+  }
+
+  private personalGrantStore(name: string, server: ValidMcpServerConfig | undefined): FileMcpOAuthStore | undefined {
+    if (server?.kind !== "http" || !usesOAuth(server.config)) return undefined;
+    return httpOAuthClient(this.config.dataDir, name, server.config, this.config.mcpOAuthRedirectUri, true).store;
+  }
+
+  /** The server change is already saved, so cleanup must not report it as failed. */
+  private async forgetGrant(name: string, store: FileMcpOAuthStore): Promise<void> {
+    try {
+      await store.delete();
+    } catch {
+      console.warn(`Could not delete saved sign-in data for MCP server "${name}".`);
+    }
+  }
+
+  /** Writes the file first, so a failed write leaves the server as it was. `undefined` removes the entry. */
+  private async saveEntry(name: string, entry: unknown): Promise<void> {
+    const next = new Map(this.savedServers);
+    if (entry === undefined) next.delete(name);
+    else next.set(name, entry);
+    await writePersonalMcpServers(this.config.dataDir, next);
+    if (entry === undefined) this.savedServers.delete(name);
+    else this.savedServers.set(name, entry);
+  }
+
+  private reattachServer(name: string, server: ValidMcpServerConfig): void {
+    if (this.closed) return;
+    this.attachServer(serverHandle(name, server, this.options, { kind: "deferred" }), server, true);
+    this.connectInBackground(name);
+  }
+
+  private connectInBackground(name: string): void {
+    void this.withServerTransition(name, (generation) => this.replaceServer(name, generation)).catch((error) => {
+      if (!this.closed) console.warn(`Could not connect MCP server "${name}": ${failureMessage(error)}`);
+    });
+  }
+
+  private async withPersonalServers<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.personalServerTransition.then(action);
+    this.personalServerTransition = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private attachServer(handle: McpServerHandle, server: ValidMcpServerConfig, personal: boolean): void {
+    this.registry.install(handle.extension);
+    this.servers.set(handle.name, {
+      server,
+      personal,
+      abort: new AbortController(),
+      generation: 0,
+      phase: "ready",
+      needsReconcile: false,
+      current: handle,
+      transition: Promise.resolve(),
+      retryAttempt: 0,
+    });
+    if (handle.error !== undefined) this.logFailure(handle.name, handle.error);
+    if (handle.retryable && handle.client?.connectionState !== "connected") {
+      this.scheduleReconnect(handle.name, handle.client);
+    }
+  }
+
+  private async detachServer(name: string): Promise<void> {
+    const lifecycle = this.servers.get(name);
+    if (!lifecycle) return;
+    lifecycle.generation++;
+    lifecycle.phase = "closed";
+    lifecycle.abort.abort();
+    if (lifecycle.retryTimer) clearTimeout(lifecycle.retryTimer);
+    // An in-flight transition must see the closed lifecycle before the name can be reused.
+    await lifecycle.transition;
+    this.registry.uninstall(lifecycle.current.extension);
+    this.servers.delete(name);
+    this.challenges.delete(name);
+    await lifecycle.current.close();
   }
 
   async completeLogin(
@@ -225,10 +479,12 @@ export class McpRuntime {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     const servers = [...this.servers.values()];
     for (const server of servers) {
       server.generation++;
       server.phase = "closed";
+      server.abort.abort();
       if (server.retryTimer) clearTimeout(server.retryTimer);
     }
     await Promise.allSettled(servers.map((server) => server.transition));
@@ -253,7 +509,7 @@ export class McpRuntime {
         ) return;
         await this.replaceServer(serverName, generation);
       }).catch((error) => {
-        console.warn(`Could not reconnect MCP server "${serverName}":`, error);
+        console.warn(`Could not reconnect MCP server "${serverName}": ${failureMessage(error)}`);
       });
     }, Math.min(
       MCP_RECONNECT_INITIAL_DELAY_MS * 2 ** lifecycle.retryAttempt++,
@@ -263,23 +519,21 @@ export class McpRuntime {
   }
 
   private workerOAuthClient(name: string): McpOAuthClient {
-    const server = this.serverConfigs.get(name);
-    if (!server || server.kind !== "http") {
+    const { server, personal } = this.activeServer(name);
+    if (server.kind !== "http") {
       throw new Error(`MCP server "${name}" is not a configured Streamable HTTP server.`);
     }
     if (server === this.options.github?.server) throw new Error("GitHub sign-in is managed by the gateway.");
-    return httpOAuthClient(this.config.dataDir, name, server.config, this.config.mcpOAuthRedirectUri);
+    if (!usesOAuth(server.config)) throw new Error(`MCP server "${name}" uses its saved headers, not sign-in.`);
+    return httpOAuthClient(this.config.dataDir, name, server.config, this.config.mcpOAuthRedirectUri, personal);
   }
 
   private async withServerTransition<T>(
     serverName: string,
     action: (generation: number) => Promise<T>,
   ): Promise<T> {
-    if (!this.serverConfigs.has(serverName)) {
-      throw new Error(`MCP server "${serverName}" is not configured.`);
-    }
-    const lifecycle = this.servers.get(serverName);
-    if (!lifecycle || lifecycle.phase === "closed") {
+    const lifecycle = this.activeServer(serverName);
+    if (lifecycle.phase === "closed") {
       throw new Error(`MCP server "${serverName}" is not available.`);
     }
     const generation = ++lifecycle.generation;
@@ -307,11 +561,9 @@ export class McpRuntime {
   }
 
   private async replaceServer(serverName: string, generation: number): Promise<void> {
-    const config = this.serverConfigs.get(serverName);
-    if (!config) throw new Error(`MCP server "${serverName}" is not configured.`);
-    const next = await this.openServer(serverName, config);
-    const lifecycle = this.servers.get(serverName);
-    if (!lifecycle || isMcpServerClosed(lifecycle)) {
+    const lifecycle = this.activeServer(serverName);
+    const next = await this.openServer(serverName, lifecycle.server, lifecycle.personal, lifecycle.abort.signal);
+    if (isMcpServerClosed(lifecycle)) {
       await next.close();
       return;
     }
@@ -345,21 +597,10 @@ export class McpRuntime {
     }
   }
 
-  private async openServer(name: string, server: ValidMcpServerConfig): Promise<McpServerHandle> {
-    if (name === "cloudflare") {
-      let grant;
-      try {
-        grant = await this.workerOAuthClient(name).store.load();
-      } catch (error) {
-        // JSON parse errors may quote the credential file.
-        const failure = error instanceof SyntaxError ? new Error("Saved Cloudflare sign-in data is invalid.") : error;
-        return serverHandle(name, server, this.options, { kind: "failed", error: failure });
-      }
-      if (!grant?.tokens?.access_token) {
-        return serverHandle(name, server, this.options, { kind: "deferred" });
-      }
-    }
-    return serverHandle(name, server, this.options, await discoverServer(name, server, this.options));
+  private async openServer(
+    name: string, server: ValidMcpServerConfig, personal: boolean, signal?: AbortSignal,
+  ): Promise<McpServerHandle> {
+    return serverHandle(name, server, this.options, await discoverServer(name, server, this.options, personal, signal));
   }
 
   private logFailure(serverName: string, error: unknown): void {
@@ -367,7 +608,8 @@ export class McpRuntime {
     const message = failureMessage(error);
     if (!lifecycle || lifecycle.lastFailure === message) return;
     lifecycle.lastFailure = message;
-    console.warn(`MCP server "${serverName}" is unavailable; continuing without its tools:`, error);
+    // Not the error object: a spawn error carries every argument, which may include credentials.
+    console.warn(`MCP server "${serverName}" is unavailable; continuing without its tools: ${message}`);
   }
 }
 
@@ -379,6 +621,7 @@ function serverHandle(
 ): McpServerHandle {
   const client = discovery.kind === "connected" ? discovery.client : undefined;
   if (client) client.onClose(() => options.onConnectionClosed?.(name, client));
+  const summary = mcpServerSummary(server.config.description, client?.instructions).slice(0, MAX_SERVER_SUMMARY_LENGTH);
   const names = new Set<string>();
   const tools = discovery.kind === "connected"
     ? discovery.tools.flatMap((mcpTool) => {
@@ -394,7 +637,7 @@ function serverHandle(
             name,
             mcpTool,
             toolName,
-            server.config.timeout,
+            server.config.timeout ?? DEFAULT_MCP_TOOL_TIMEOUT_SECONDS,
             options.workspaceRoot,
             options.onConnectionClosed,
           ),
@@ -412,8 +655,12 @@ function serverHandle(
       name: `tandoor-mcp-${name}`,
       namespace: {
         name: mcpNamespace(name),
-        description: `Tools provided by MCP server "${name}".`,
-        instructions: "Use these tools through codemode. Server tools are not directly exposed to the model.",
+        // The description is in every prompt; scripts read the full instructions on demand.
+        description: [`Tools provided by MCP server "${name}".`, summary].filter(Boolean).join(" "),
+        instructions: [
+          "Use these tools through codemode. Server tools are not directly exposed to the model.",
+          client?.instructions?.trim().slice(0, MAX_SERVER_INSTRUCTIONS_LENGTH),
+        ].filter(Boolean).join("\n\n"),
       },
       tools,
     }),
@@ -423,20 +670,34 @@ function serverHandle(
   };
 }
 
+function connectionStatus({ client, error }: McpServerHandle): McpServerSummary["status"] {
+  if (client?.connectionState === "connected") return "connected";
+  if (error instanceof McpOAuthAuthorizationRequiredError) return "sign_in_required";
+  // A deferred server has neither a client nor an error until its first attempt finishes.
+  return client || error !== undefined ? "unavailable" : "connecting";
+}
+
 function failureMessage(error: unknown): string {
-  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause instanceof Error ? ` (${error.cause.message})` : "";
+  return `${error.name}: ${error.message}${cause}`;
 }
 
 async function discoverServer(
   name: string,
   server: ValidMcpServerConfig,
   options: McpExtensionOptions,
+  personal: boolean,
+  signal?: AbortSignal,
 ): Promise<McpDiscovery> {
-  const deadline = Date.now() + MCP_STARTUP_TIMEOUT_MS;
+  const slowStart = personal && server.kind === "stdio";
+  const attempts = slowStart ? 1 : MCP_STARTUP_ATTEMPTS;
+  const deadline = Date.now() + (slowStart ? PERSONAL_STDIO_STARTUP_TIMEOUT_MS : MCP_STARTUP_TIMEOUT_MS);
   let lastError: unknown;
+  let stderr = "";
 
-  for (let attempt = 0; attempt < MCP_STARTUP_ATTEMPTS; attempt++) {
-    const remainingAttempts = MCP_STARTUP_ATTEMPTS - attempt;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const remainingAttempts = attempts - attempt;
     const attemptTimeoutMs = Math.floor(
       Math.max(0, deadline - Date.now()) / remainingAttempts,
     );
@@ -445,11 +706,14 @@ async function discoverServer(
     const client = new McpClient({
       name: "tandoor",
       version: "1.0.0",
-      requestTimeoutMs: (server.config.timeout ?? DEFAULT_MCP_TOOL_TIMEOUT_SECONDS) * 1000,
+      // The configured timeout is for tool calls, which pass it themselves; it must not cut startup short.
+      requestTimeoutMs: attemptTimeoutMs,
     });
-    const transport = createTransport(name, server, options);
+    if (signal?.aborted) return { kind: "failed", error: signal.reason };
+    const transport = createTransport(name, server, options, personal);
     const controller = new AbortController();
     let timeout: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
     const discovery = (async () => {
       await client.connect(transport);
       return client.listTools({ signal: controller.signal, timeoutMs: attemptTimeoutMs });
@@ -464,11 +728,15 @@ async function discoverServer(
             controller.abort(error);
             reject(error);
           }, attemptTimeoutMs);
+          onAbort = () => reject(signal?.reason);
+          signal?.addEventListener("abort", onAbort, { once: true });
         }),
       ]);
       return { kind: "connected", client, tools: mcpTools };
     } catch (error) {
       lastError = error;
+      // Kept apart from the error: it may hold credentials, so it must not reach the worker log.
+      stderr = transport instanceof StdioTransport ? transport.stderr.trim().slice(-500) : "";
       controller.abort(error);
       // Wait for both initialization/listing and transport shutdown. McpClient.close()
       // may return early when connect() is already closing the same transport.
@@ -477,10 +745,15 @@ async function discoverServer(
       if (Date.now() >= deadline) break;
     } finally {
       if (timeout !== undefined) clearTimeout(timeout);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
     }
   }
 
-  return { kind: "failed", error: lastError ?? new Error(`MCP server "${name}" did not connect before the startup deadline.`) };
+  return {
+    kind: "failed",
+    error: lastError ?? new Error(`MCP server "${name}" did not connect before the startup deadline.`),
+    ...(stderr ? { stderr } : {}),
+  };
 }
 
 function stableToolName(server: string, tool: string): string {
@@ -493,15 +766,20 @@ function createTransport(
   name: string,
   server: ValidMcpServerConfig,
   options: McpExtensionOptions,
+  personal: boolean,
 ): McpTransport {
   if (server.kind === "stdio") {
     const config: McpStdioServerConfig = server.config;
     return new StdioTransport({
       command: config.command,
       ...(config.args ? { args: config.args } : {}),
-      ...(config.cwd ? { cwd: config.cwd } : {}),
+      // Operator commands may be relative to the worker image.
+      ...(config.cwd ?? personal ? { cwd: config.cwd ?? options.workspaceRoot } : {}),
       env: {
         PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+        // The worker's root filesystem is read-only; npx needs a writable, persistent cache.
+        HOME: options.workspaceRoot,
+        ...config.env,
       },
       inheritEnv: false,
     });
@@ -510,7 +788,9 @@ function createTransport(
   if (server === options.github?.server) {
     return new StreamableHttpTransport({ url: config.url, authProvider: options.github.authProvider });
   }
-  const oauth = httpOAuthClient(options.dataDir, name, config, options.oauthRedirectUri);
+  const { url, headers } = config;
+  if (!usesOAuth(config)) return new StreamableHttpTransport({ url, ...(headers ? { headers } : {}) });
+  const oauth = httpOAuthClient(options.dataDir, name, config, options.oauthRedirectUri, personal);
   const authProvider = createMcpAuthProvider({
     ...oauth,
     settings: () => oauth.settings,
@@ -533,7 +813,7 @@ function createTransport(
       }
     };
   }
-  return new StreamableHttpTransport({ url: config.url, authProvider });
+  return new StreamableHttpTransport({ url, ...(headers ? { headers } : {}), authProvider });
 }
 
 function createTool(
@@ -541,7 +821,7 @@ function createTool(
   server: string,
   mcpTool: Tool,
   name: string,
-  timeoutSeconds: number | undefined,
+  timeoutSeconds: number,
   workspaceRoot: string,
   onConnectionClosed?: (serverName: string, client: McpClient) => void,
 ) {
@@ -557,7 +837,7 @@ function createTool(
       let result;
       try {
         result = await client.callTool(mcpTool.name, args as Record<string, unknown>, {
-          ...(timeoutSeconds ? { timeoutMs: timeoutSeconds * 1000 } : {}),
+          timeoutMs: timeoutSeconds * 1000,
           ...(context.abortSignal ? { signal: context.abortSignal } : {}),
         });
       } catch (error) {

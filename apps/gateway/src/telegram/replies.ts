@@ -98,7 +98,7 @@ export function createTelegramReplyTask(
         let response: AgentResponse | undefined;
         if (!await hasSignInPrompt(runtime, input)) {
           const presenter = new TelegramResponsePresenter(ui, identity.chatId, id, runtime.signal,
-            () => !browser?.hasPrompt(target.scope.id, reference.requestId));
+            async () => !await hasSignInPrompt(runtime, input));
           presenter.start();
           try {
             const worker = await connectWorker(target.scope);

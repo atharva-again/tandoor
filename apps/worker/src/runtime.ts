@@ -28,7 +28,6 @@ import { IntegrationRequestBroker } from "./integrations/integration-broker.js";
 import { GatewayIntegrationClient } from "./integrations/integration-client.js";
 import { createGitHubTokenProvider } from "./integrations/mcp/github-mcp-token.js";
 import { McpRuntime } from "./integrations/mcp/mcp.js";
-import { MetakipAgentGuidance } from "./integrations/mcp/metakip-guidance.js";
 import { createWebTools } from "./integrations/web.js";
 import { createCodexImageTool } from "./media/codex-image.js";
 import { createSchedulingExtension } from "./scheduling.js";
@@ -77,8 +76,7 @@ export class DurableWorkerRuntime {
       registry.install(createCodemodeExtension({ sandbox: codemodeSandbox }));
       registry.install(historyTools(history));
       registry.install(GogAgentGuidance);
-      registry.install(MetakipAgentGuidance);
-      registry.install(createConnectTool(integrationClient));
+      registry.install(createConnectTool(integrationClient, mcpRuntime));
       registry.install(defineExtension({ name: "tandoor-messages", tasks: [AdvanceInboxAfterStop] }));
       registry.install(createResponseSnapshotExtension(workspaceRoot));
       registry.install(TimeContext);

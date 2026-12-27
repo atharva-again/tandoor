@@ -1,6 +1,5 @@
 import type { Api } from "grammy";
 import type { InlineKeyboardMarkup } from "grammy/types";
-import type { McpSignInService } from "@tandoor/shared/mcp-config";
 import type { TelegramMessageIdentity } from "@tandoor/shared/scope";
 import { classifyTelegramSendFailure, messageNotEditable, messageNotModified, telegramBadRequest, withTelegramDeadline } from "./send-policy.js";
 import type { TelegramUI } from "./ui.js";
@@ -67,10 +66,8 @@ export async function replaceSignInMessage(
     .catch(() => retireSignInMessage(api, chatId, messageId, text));
 }
 
-type OAuthRetryProvider = "google" | McpSignInService;
-
 type Retry = {
-  provider: OAuthRetryProvider;
+  provider: string;
   identity: TelegramMessageIdentity;
   at: number;
   messageId?: number;
@@ -84,9 +81,9 @@ export class TelegramSignInRecovery {
 
   constructor(private readonly ui: TelegramUI) {}
 
-  forget(owner: number, provider: OAuthRetryProvider): void { this.offers.delete(`${owner}:${provider}`); }
+  forget(owner: number, provider: string): void { this.offers.delete(`${owner}:${provider}`); }
 
-  async show(identity: TelegramMessageIdentity, provider: OAuthRetryProvider, messageId: number | undefined,
+  async show(identity: TelegramMessageIdentity, provider: string, messageId: number | undefined,
     title: string, resume: Retry["resume"],
   ): Promise<void> {
     const key = `${identity.senderId}:${provider}`;
@@ -111,12 +108,12 @@ export class TelegramSignInRecovery {
     await retry.ready;
   }
 
-  retryTargets(owner: number): OAuthRetryProvider[] {
+  retryTargets(owner: number): string[] {
     return [...this.offers.values()].filter((retry) => retry.identity.senderId === owner && this.valid(retry))
       .map(({ provider }) => provider);
   }
 
-  async retry(owner: number, provider: OAuthRetryProvider) {
+  async retry(owner: number, provider: string) {
     const key = `${owner}:${provider}`;
     const retry = this.offers.get(key);
     return retry ? this.use(key, retry) : "not_found" as const;

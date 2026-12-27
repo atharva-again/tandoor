@@ -8,7 +8,9 @@ import { defineExtension } from "@earendil-works/pi-durable";
 import type { TandoorConfig } from "@tandoor/shared/config";
 import { GITHUB_MCP_TOKEN_OPERATION, GITHUB_MCP_TOKEN_SERVICE } from "@tandoor/shared/github-mcp";
 import type { WorkerClient } from "@tandoor/protocol";
-import { INTEGRATION_CONNECT_OPERATION, INTEGRATION_CONNECT_SERVICE } from "@tandoor/shared/integration-connect";
+import {
+  INTEGRATION_CONNECT_OPERATION, INTEGRATION_CONNECT_SERVICE, INTEGRATION_FORGET_OPERATION, INTEGRATION_SIGN_OUT_OPERATION,
+} from "@tandoor/shared/integration-connect";
 import { SIGN_IN_RETRY_OPERATION } from "@tandoor/shared/sign-in-retry";
 import { SCHEDULING_SERVICE } from "@tandoor/shared/scheduling-contract";
 import { WEB_SERVICE } from "@tandoor/shared/web-contract";
@@ -148,7 +150,10 @@ export class TelegramGateway {
         [INTEGRATION_CONNECT_SERVICE]: {
           conversation: "telegram",
           operations: {
-            [INTEGRATION_CONNECT_OPERATION]: (scope, request, signal) => mcpAuth.connectForWorker(scope, request, signal),
+            [INTEGRATION_CONNECT_OPERATION]: (scope, request, signal) =>
+              mcpAuth.connectForWorker(scope, request, signal, (owner, task) => signInRetry.recordPrompt(owner, task)),
+            [INTEGRATION_FORGET_OPERATION]: (scope, request) => mcpAuth.forgetForWorker(scope, request),
+            [INTEGRATION_SIGN_OUT_OPERATION]: (scope, request) => mcpAuth.signOutForWorker(scope, request),
             [SIGN_IN_RETRY_OPERATION]: (scope, request, signal) => signInRetry.execute(scope, request, signal),
           },
         },
@@ -158,7 +163,7 @@ export class TelegramGateway {
       });
       const inbox = new TelegramInbox(store, admissionTask, transcriptionTask);
       const commands = new TelegramCommands({
-        ui, connectWorker, google, scheduling, mcpAuth,
+        ui, connectWorker, google, scheduling,
         googleLoginEnabled: Boolean(config.googleOAuthWebClientFile),
         ...(browser ? { browser } : {}),
         ...(playback ? { playback } : {}),
@@ -178,6 +183,7 @@ export class TelegramGateway {
   async start(): Promise<void> {
     await this.workers.startVoiceServices();
     await this.ui.bot.init();
+    this.mcpAuth.start((owner, id, text) => this.messages.handleIntegrationConnected(owner, id, text));
     await this.oauthCallback.start();
     this.ui.bot.on("message", (ctx) => this.messages.handleMessageUpdate(ctx));
     this.ui.bot.callbackQuery(replyChoiceCallback, (ctx) => this.messages.handleReplyChoice(ctx));

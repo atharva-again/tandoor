@@ -129,11 +129,11 @@ and website hostname. Reauthentication may still need the user. Use
 `/browser_disconnect` to list connections or `/browser_disconnect example.com`
 to remove a site's saved credential and profile.
 
-If a website, Google, GitHub, Metakip, Cloudflare, or PostHog sign-in times out, Tandoor
+If a website, Google, or MCP server sign-in times out, Tandoor
 updates the sign-in message. Tap **Try Again** or ask for a fresh link in chat;
-no exact phrase is required. A website retry keeps the original site. Signing in
-saves account access but does not rerun the original request. Return to Telegram
-and tell Tandoor what you want to do next.
+no exact phrase is required. A website retry keeps the original site. Website
+and Google sign-ins save account access but do not rerun the original request.
+Return to Telegram and tell Tandoor what you want to do next.
 
 Tandoor can click controls, use filters and tabs, fill non-secret fields, and
 perform submissions or uploads the user has authorized without asking for
@@ -306,27 +306,37 @@ Optional:
 - `TANDOOR_GOOGLE_OAUTH_REDIRECT_URI` (Google callback URI; defaults to the `auth.tandoor.atharvaverma.com` callback above)
 - `TANDOOR_GOOGLE_OAUTH_CALLBACK_PORT` (gateway's loopback callback listener; defaults to `8787`)
 - `TANDOOR_CONTEXT_DEV_API_KEY` (optional; enables `web_search` and `web_fetch` with one gateway-owned key shared across scopes)
-- `TANDOOR_MCP_SERVERS_JSON` (optional additional MCP server configuration; Metakip, Cloudflare, and PostHog are built in)
+- `TANDOOR_MCP_SERVERS_JSON` (optional MCP servers for every user, and the GitHub OAuth app)
 - `TANDOOR_MCP_OAUTH_REDIRECT_URI` (optional public HTTPS callback; defaults to the Google callback host with the MCP callback path)
 
-Ask Tandoor to connect Metakip, GitHub, Cloudflare, or PostHog in a private chat, or let
-it check whether sign-in is needed when a request needs account access. A
-missing tool alone won't trigger a sign-in button. Each new button replaces
-the previous one for that integration. Approve access, then repeat the request.
-If you want a deliverable directly in Telegram, ask for it in chat; no Metakip
-sign-in is needed for that format.
+Ask Tandoor in a private chat to connect GitHub, or to add any other MCP server
+for your account. No other service is built in. Tandoor can also check whether
+sign-in is needed when a request needs account access. A missing tool alone
+won't trigger a sign-in button. Each new button replaces the previous one for
+that integration. If a request is waiting for access, Tandoor continues it once
+you approve, unless you have moved on. Restarting the gateway drops unfinished
+sign-ins, so ask again in that case.
 
-Metakip is built in at `https://mcp.metakip.com/mcp`. You can also connect
-directly with `/login_metakip`. Tandoor requests `offline_access` so each
-user's Metakip access token can be refreshed without repeating sign-in. Tokens
-are stored in that user's worker volume. Use
-`/cancel_login_metakip` to cancel an in-progress sign-in and `/logout_metakip`
-to disconnect Tandoor's local credentials. This does not revoke the grant at
-Metakip; remove Tandoor from Metakip's connected apps to revoke it there.
+### Upgrading From Built-In Servers
+
+Metakip, Cloudflare, and PostHog were built in before. Users can add them again
+in chat and sign in once. To keep them for everyone without a new sign-in, add
+them to `TANDOOR_MCP_SERVERS_JSON` under the same names and URLs before
+upgrading; saved sign-ins are matched on both:
+
+```json
+{
+  "mcpServers": {
+    "metakip": { "url": "https://mcp.metakip.com/mcp" },
+    "cloudflare": { "url": "https://mcp.cloudflare.com/mcp" },
+    "posthog": { "url": "https://mcp.posthog.com/mcp" }
+  }
+}
+```
 
 ### GitHub MCP
 
-To enable `/login_github` and `/logout_github`, register a
+To let users connect GitHub, register a
 [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
 or [GitHub App](https://github.com/github/github-mcp-server/blob/main/docs/host-integration.md#oauth-support-on-github).
 Set its authorization callback URL to the gateway's `TANDOOR_MCP_OAUTH_REDIRECT_URI`
@@ -354,48 +364,31 @@ requests all OAuth scopes advertised by the hosted MCP server; GitHub users can
 grant less. Set `oauth.scope` only if you want to request a narrower set. GitHub
 Apps get access from their
 configured permissions and installations. Restart the gateway after
-configuring it, then use `/login_github` in a private chat. `/logout_github`
+configuring it, then ask Tandoor to connect GitHub in a private chat. Asking it to sign out
 also cancels pending sign-in and removes the user's saved GitHub tokens from
 Tandoor; revoke the authorization in GitHub settings to remove the grant there.
 
-### Cloudflare MCP
+### Other MCP Servers
 
-Use `/login_cloudflare` in a private chat to connect to the official
-[Cloudflare API MCP server](https://mcp.cloudflare.com/mcp). Like Metakip,
-Cloudflare uses dynamic OAuth client registration and the existing public
-`/oauth/mcp/callback` route. No client ID, client secret, API token, or `cf` CLI
-is required. On Cloudflare’s consent screen, select **Full access** for the
-widest tool coverage, or choose fewer permissions. Cloudflare requires you to
-select write access yourself; Tandoor cannot preselect it. If a tool call asks
-for more scope, run `/login_cloudflare` again to approve it, then retry the task. Closing the
-consent page does not clear the permission request.
+Users can ask Tandoor in a private chat to add, replace, list, sign out of, or
+remove their own MCP servers. A personal server can be:
 
-Tokens are stored in that user's worker volume. Workers without saved Cloudflare
-tokens don't contact the MCP server at startup. `/logout_cloudflare` removes
-the saved tokens from Tandoor and cancels any pending Cloudflare sign-in. It
-does not revoke the grant at Cloudflare; use
-[Manage OAuth authorizations](https://dash.cloudflare.com/?to=/profile/access-management/authorization)
-to revoke it there. To disable the integration, set
-`"cloudflare": {"url": "https://mcp.cloudflare.com/mcp", "enabled": false}`
-inside `mcpServers` in `TANDOOR_MCP_SERVERS_JSON`. The name `cloudflare` is
-reserved for the official endpoint; use a different name for a custom server.
+- a Streamable HTTP endpoint using OAuth, an API key or other static headers,
+  a query string, or no authentication
+- a stdio command run inside that user's worker, such as an `npx` package. The
+  worker image includes Node.js, but not Python or `uvx`
 
-### PostHog MCP
+Tandoor tests the server before saving it, and sends a sign-in button if it
+needs OAuth. OAuth uses dynamic client registration unless the user
+supplies a client ID, and requests refreshable access when the provider offers
+it. The model can read the usage instructions a server provides. Servers are
+saved in `mcp-servers.json` in that user's worker data directory, including any
+keys the user supplied, and never reach other users. Keys sent in chat also
+remain in the conversation history. `github`, `google`, and operator-configured
+names cannot be used. A saved server that later conflicts with one is skipped,
+not deleted.
 
-Use `/login_posthog` in a private chat to connect to PostHog's hosted
-[MCP server](https://posthog.com/docs/model-context-protocol). Tandoor uses the
-official `https://mcp.posthog.com/mcp` endpoint and PostHog's OAuth flow; no
-API key or operator-side OAuth credentials are needed. Approve access in
-PostHog, then retry your request. `/logout_posthog` removes the saved token
-from Tandoor, and `/cancel_login_posthog` cancels a pending sign-in. To revoke
-the grant as well, remove Tandoor from your connected apps in PostHog. To
-disable the integration, set
-`"posthog": {"url": "https://mcp.posthog.com/mcp", "enabled": false}` inside
-`mcpServers` in `TANDOOR_MCP_SERVERS_JSON`.
-
-### Additional MCP Servers
-
-Additional MCP servers can be configured by the Tandoor operator using the
+MCP servers for every user can be configured by the Tandoor operator using the
 common client configuration shape with a top-level `mcpServers` object. For
 example:
 
@@ -411,23 +404,24 @@ example:
 ```
 
 GitHub OAuth tokens are stored per user in the gateway data directory. Other MCP
-OAuth tokens are stored in each user's worker data directory. Metakip, GitHub,
-Cloudflare, and PostHog have Telegram sign-in commands. Servers can use dynamic client registration or
-a configured `oauth.clientId`; optional OAuth client settings belong in that
-server's `oauth` object. Client ID Metadata Documents are not supported yet.
+OAuth tokens are stored in each user's worker data directory. Servers can use
+dynamic client registration or a configured `oauth.clientId`; optional OAuth
+client settings belong in that server's `oauth` object. Client ID Metadata
+Documents are not supported yet. Tandoor never asks users for API keys, but
+accepts one they offer.
 Set `TANDOOR_MCP_OAUTH_REDIRECT_URI` if the default callback URL or host
 does not match the HTTPS URL routed to this gateway. The MCP OAuth callback
 path must be `/oauth/mcp/callback`; it uses the port configured by
 `TANDOOR_GOOGLE_OAUTH_CALLBACK_PORT`. Start sign-in again if the gateway or
 worker restarts before the browser callback completes.
 
-Both Streamable HTTP and stdio servers are supported, but static HTTP `headers`
-and stdio `env` values are rejected so gateway configuration cannot give every
-user the same MCP account. Stdio commands must already be installed in the
-worker image. MCP tools are available to Codemode scripts, not directly to the
-model. OAuth client settings such as a registered `clientSecret` identify the
-Tandoor OAuth application; each user's resulting access tokens remain private
-to that user's worker.
+Operators can configure both Streamable HTTP and stdio servers, but static HTTP
+`headers` and stdio `env` values are rejected there so gateway configuration
+cannot give every user the same MCP account. Stdio commands must already be
+installed in the worker image. MCP tools are available to Codemode scripts, not
+directly to the model. OAuth client settings such as a registered `clientSecret`
+identify the Tandoor OAuth application; each user's resulting access tokens
+remain private to that user's worker.
 
 Remote Streamable HTTP servers must use HTTPS. Plain HTTP is accepted only for
 localhost/loopback servers used during local development.
