@@ -154,7 +154,8 @@ export class PodmanWorkerManager {
     const exists = await this.podman.exists(containerName);
     const running = exists && (await this.podman.running(containerName));
     const containerIsCurrent = running &&
-      await this.podman.matches(containerName, this.config.workerImage, workerConfigHash);
+      await this.podman.matches(containerName, this.config.workerImage, workerConfigHash) &&
+      await this.podman.portIsOpen(containerName, "50051/tcp");
     if (!containerIsCurrent) {
       if (webOAuthSecretName && this.config.googleOAuthWebClientFile) {
         await this.ensurePodmanSecret(webOAuthSecretName, this.config.googleOAuthWebClientFile);
@@ -166,8 +167,6 @@ export class PodmanWorkerManager {
         }
       }
       const runArgs = [
-        "run",
-        "--detach",
         "--name",
         containerName,
         "--label",
@@ -239,7 +238,7 @@ export class PodmanWorkerManager {
         "TANDOOR_WORKER_PORT=50051",
         this.config.workerImage,
       ];
-      await this.podman.run(runArgs);
+      await this.podman.runDetached(runArgs);
     }
 
     const hostPort = await this.podman.hostPort(containerName, "50051/tcp");
