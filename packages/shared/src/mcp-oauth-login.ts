@@ -2,6 +2,7 @@ import {
   completeMcpSignIn,
   discoverOAuthServerInfo,
   startMcpSignIn,
+  type McpClientMetadataDocuments,
   type McpOAuthSettings,
   type OAuthChallenge,
 } from "@earendil-works/pi-mcp/oauth";
@@ -38,6 +39,8 @@ export type McpOAuthClient = {
   redirectUrl: string;
   settings: McpOAuthSettings;
   store: FileMcpOAuthStore;
+  /** Published documents that identify Tandoor. Providers that do not support them get a registration instead. */
+  clientMetadataDocuments?: McpClientMetadataDocuments;
 };
 
 /** Ask for a refreshable grant where the provider offers one, so users are not sent back to sign in every hour. */

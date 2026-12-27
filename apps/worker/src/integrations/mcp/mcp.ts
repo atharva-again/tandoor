@@ -46,6 +46,7 @@ import {
   type McpLoginStart,
   type McpOAuthClient,
 } from "@tandoor/shared/mcp-oauth-login";
+import { MCP_CLIENT_NAME, mcpClientMetadataDocuments } from "@tandoor/shared/mcp-client-metadata";
 import { FileMcpOAuthStore, mcpOAuthStorePath } from "@tandoor/shared/mcp-oauth-store";
 import type { WorkerConfig } from "../../config.js";
 import { readPersonalMcpServers, writePersonalMcpServers } from "./personal-servers.js";
@@ -63,7 +64,8 @@ function httpOAuthClient(
   const owner = personal ? `personal\0${name}\0${JSON.stringify(config.oauth ?? {})}` : name;
   const path = mcpOAuthStorePath(dataDir, owner, config.url);
   return {
-    serverUrl: config.url, clientName: "Tandoor", redirectUrl, settings, store: new FileMcpOAuthStore(path),
+    serverUrl: config.url, clientName: MCP_CLIENT_NAME, redirectUrl, settings, store: new FileMcpOAuthStore(path),
+    clientMetadataDocuments: mcpClientMetadataDocuments(redirectUrl),
   };
 }
 

@@ -379,7 +379,7 @@ remove their own MCP servers. A personal server can be:
   worker image includes Node.js, but not Python or `uvx`
 
 Tandoor tests the server before saving it, and sends a sign-in button if it
-needs OAuth. OAuth uses dynamic client registration unless the user
+needs OAuth. OAuth identifies Tandoor as described below unless the user
 supplies a client ID, and requests refreshable access when the provider offers
 it. The model can read the usage instructions a server provides. Servers are
 saved in `mcp-servers.json` in that user's worker data directory, including any
@@ -404,11 +404,18 @@ example:
 ```
 
 GitHub OAuth tokens are stored per user in the gateway data directory. Other MCP
-OAuth tokens are stored in each user's worker data directory. Servers can use
-dynamic client registration or a configured `oauth.clientId`; optional OAuth
-client settings belong in that server's `oauth` object. Client ID Metadata
-Documents are not supported yet. Tandoor never asks users for API keys, but
-accepts one they offer.
+OAuth tokens are stored in each user's worker data directory. Tandoor identifies
+itself to providers with a Client ID Metadata Document, or uses a configured
+`oauth.clientId`; optional OAuth client settings belong in that server's `oauth`
+object. With a provider that does not support these documents, it falls back to
+Dynamic Client Registration, which MCP deprecated in `2026-07-28` but many
+providers still need. Some providers, such as Swiggy and Zomato, also approve each
+client's callback URL by hand. Tandoor never asks users for API keys, but accepts
+one they offer.
+
+The gateway serves the document at `/oauth/mcp/client.json`, and providers must be
+able to fetch it, so the public host must route everything under `/oauth/mcp/` and
+`/assets/` to the gateway.
 Set `TANDOOR_MCP_OAUTH_REDIRECT_URI` if the default callback URL or host
 does not match the HTTPS URL routed to this gateway. The MCP OAuth callback
 path must be `/oauth/mcp/callback`; it uses the port configured by

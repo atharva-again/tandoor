@@ -43,6 +43,12 @@ function connectedEvent(name: string, waitingTask: string): string {
   ].join(" ");
 }
 
+/** A code that arrives at another server's callback was issued for that server and must not reach this one. */
+function isLoginCallback(login: ActiveMcpLogin, url: URL): boolean {
+  const redirect = URL.parse(new URL(login.authorizationUrl).searchParams.get("redirect_uri") ?? "");
+  return redirect?.origin === url.origin && redirect.pathname === url.pathname;
+}
+
 export class TelegramMcpAuth {
   /** Callback routing only; the OAuth backend owns and validates the transaction. */
   private readonly logins = new Map<string, ActiveMcpLogin>();
@@ -206,7 +212,7 @@ export class TelegramMcpAuth {
   async completeCallback(url: URL): Promise<"success" | "failed"> {
     const state = url.searchParams.get("state") ?? "";
     const login = this.validLogin(state);
-    if (!login) return "failed";
+    if (!login || !isLoginCallback(login, url)) return "failed";
     if (login.completion) return login.completion;
 
     const completion = this.withServerOperation(login.userId, login.serverName, async () => {

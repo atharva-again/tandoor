@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import type { TandoorConfig } from "@tandoor/shared/config";
+import { isMcpServerCallbackPath, MCP_CLIENT_LOGO_PATH, mcpClientMetadata } from "@tandoor/shared/mcp-client-metadata";
 import {
   GOOGLE_OAUTH_CALLBACK_PATH,
   GOOGLE_OAUTH_COMPLETE_PATH,
@@ -25,7 +26,7 @@ type OAuthAssetRoute = {
 type OAuthRequestRoute = OAuthAssetRoute | {
   kind: "google" | "mcp";
   action: "open" | "callback" | "complete";
-};
+} | { kind: "mcp"; action: "client"; document: Record<string, unknown> };
 
 function brandAsset(filename: string): URL {
   return new URL(import.meta.resolve(`@tandoor/brand/assets/${filename}`));
@@ -38,9 +39,18 @@ const OAUTH_ROUTES = new Map<string, OAuthRequestRoute>([
   [MCP_OAUTH_OPEN_PATH, { kind: "mcp", action: "open" }],
   [MCP_OAUTH_CALLBACK_PATH, { kind: "mcp", action: "callback" }],
   [MCP_OAUTH_COMPLETE_PATH, { kind: "mcp", action: "complete" }],
+  [MCP_CLIENT_LOGO_PATH, { kind: "asset", asset: brandAsset("apple-touch-icon.png"), contentType: "image/png" }],
   [TANDOOR_LOGO_PATH, { kind: "asset", asset: brandAsset("tandoor-logo.png"), contentType: "image/png" }],
   [TANDOOR_SAD_LOGO_PATH, { kind: "asset", asset: brandAsset("tandoor-logo-sad.png"), contentType: "image/png", cacheControl: "no-store" }],
 ]);
+
+function oauthRoute(path: string, mcpRedirectUri: string): OAuthRequestRoute | undefined {
+  const route = OAUTH_ROUTES.get(path);
+  if (route) return route;
+  if (isMcpServerCallbackPath(path)) return { kind: "mcp", action: "callback" };
+  const document = mcpClientMetadata(path, mcpRedirectUri);
+  return document && { kind: "mcp", action: "client", document };
+}
 
 export type GoogleLoginSessionState = {
   sessionId: string;
@@ -123,7 +133,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     try {
       const path = new URL(requestTarget, "http://callback.invalid").pathname;
       if (await this.options.browserApp?.handle(request, response, path)) return;
-      route = OAUTH_ROUTES.get(path);
+      route = oauthRoute(path, this.options.config.mcpOAuthRedirectUri);
     } catch {
       this.respondFailure(response, requestTarget);
       return;
@@ -162,6 +172,14 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     }
     if (route.kind === "asset") {
       await this.sendLogo(response, route);
+      return;
+    }
+    if (route.kind === "mcp" && route.action === "client") {
+      response.writeHead(200, {
+        "Content-Type": "application/json",
+        "Cache-Control": "public, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+      }).end(JSON.stringify(route.document));
       return;
     }
     if (route.kind === "mcp" && route.action === "complete") {
@@ -316,7 +334,7 @@ export class OAuthCallbackServer<T extends GoogleOAuthSession> {
     if (response.headersSent) return;
     let route: OAuthRequestRoute | undefined;
     try {
-      route = OAUTH_ROUTES.get(new URL(requestTarget, "http://callback.invalid").pathname);
+      route = oauthRoute(new URL(requestTarget, "http://callback.invalid").pathname, this.options.config.mcpOAuthRedirectUri);
     } catch {
       route = undefined;
     }
